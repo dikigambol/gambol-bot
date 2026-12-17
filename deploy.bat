@@ -10,15 +10,8 @@ echo   Deploy Gambol Bot ke VPS Ubuntu
 echo ==========================================
 echo.
 
-if not exist ".env" (
-    echo [ERROR] File .env tidak ditemukan di folder ini!
-    echo Buat dulu file .env berisi DISCORD_TOKEN, OPENROUTER_API_KEY, dan ALLOWED_CHANNEL_IDS.
-    pause
-    exit /b 1
-)
-
-echo [1/3] Menyiapkan folder di VPS (%REMOTE_DIR%)...
-ssh -p %SSH_PORT% %SSH_HOST% "mkdir -p %REMOTE_DIR%"
+echo [1/3] Menyiapkan folder dan cek .env di VPS (%REMOTE_DIR%)...
+ssh -p %SSH_PORT% %SSH_HOST% "mkdir -p %REMOTE_DIR% && if [ ! -f %REMOTE_DIR%/.env ]; then echo '[WARNING] File %REMOTE_DIR%/.env belum ditemukan di VPS! Pastikan .env sudah dibuat di server.'; else echo '[OK] File .env di VPS ditemukan dan akan tetap dipakai.'; fi"
 if errorlevel 1 (
     echo [ERROR] Gagal terhubung ke SSH.
     pause
@@ -26,8 +19,8 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2/3] Mengupload file project ke VPS (tanpa node_modules dan cache)...
-scp -P %SSH_PORT% index.js package.json package-lock.json .env .gitignore README.md %SSH_HOST%:%REMOTE_DIR%/
+echo [2/3] Mengupload file project ke VPS (tanpa .env, node_modules, dan cache)...
+scp -P %SSH_PORT% index.js package.json package-lock.json .gitignore README.md %SSH_HOST%:%REMOTE_DIR%/
 if errorlevel 1 (
     echo [ERROR] Gagal upload file via SCP.
     pause
