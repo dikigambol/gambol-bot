@@ -148,15 +148,15 @@ client.on("messageCreate", async (message) => {
             reply = reply.substring(0, 1990) + "...";
         }
 
-        await message.reply(reply);
-        console.log("✅ Reply dikirim");
+        await message.channel.send(reply);
+        console.log("✅ Pesan dikirim");
     } catch (err) {
         console.error("❌ Error:", err.message);
         if (err.response?.status) {
             console.error(`HTTP ${err.response.status}:`, err.response.data);
         }
 
-        message.reply("Error bro 😅");
+        message.channel.send("Error bro 😅");
     }
 });
 
