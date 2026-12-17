@@ -27,9 +27,12 @@ app.listen(PORT, () => {
 const CACHE_DIR = path.join(__dirname, "cache");
 const BOT_STATE_FILE = path.join(CACHE_DIR, "bot-state.json");
 const BOSS_STYLE_FILE = path.join(CACHE_DIR, "boss-style.json");
+const MEMBER_PROFILES_FILE = path.join(CACHE_DIR, "member-profiles.json");
 const MAX_HISTORY = 35;
 const MAX_BOSS_STYLE_SAMPLES = 40;
 const PROMPT_BOSS_STYLE_SAMPLES = 15;
+const MAX_MEMBER_SAMPLES = 12;
+const MEMBER_ANALYZE_INTERVAL = 8; // Update analisis karakter tiap 8 pesan baru per orang
 const DISCORD_SEED_LIMIT = 15;
 const DIRECT_DEBOUNCE_MS = 3500;       // Jeda baca pesan beruntun saat bot dipanggil/di-reply
 const OBSERVE_DEBOUNCE_MS = 7500;      // Jeda pantau lebih lama saat chat biasa di channel
@@ -305,20 +308,181 @@ function isAllowedChannel(channel) {
     return false;
 }
 
+const MAX_VISION_IMAGES = 3;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)(\?|$)/i;
+const GIF_LINK_REGEX = /(tenor\.com|giphy\.com)/i;
+
+function extractGifLinkHint(text) {
+    const tenorMatch = text.match(/tenor\.com\/view\/([a-z0-9-]+?)(?:-gif-\d+|-\d+)?(?:[/?#]|$)/i);
+    if (tenorMatch?.[1]) {
+        return tenorMatch[1].replace(/-/g, " ").trim();
+    }
+    const giphyMatch = text.match(/giphy\.com\/gifs\/(?:.*\/)?([a-z0-9-]+?)(?:-[a-zA-Z0-9]+)?(?:[/?#]|$)/i);
+    if (giphyMatch?.[1]) {
+        return giphyMatch[1].replace(/-/g, " ").trim();
+    }
+    return "";
+}
+
 function formatMessageText(message) {
     const parts = [];
     const text = (message.content || "").trim();
-    if (text) parts.push(text);
+    if (text) {
+        parts.push(text);
+        const gifHint = extractGifLinkHint(text);
+        if (gifHint) {
+            parts.push(`[mengirim GIF: ${gifHint}]`);
+        }
+    }
 
     if (message.stickers?.size > 0) {
         const names = [...message.stickers.values()].map((s) => s.name).join(", ");
         parts.push(`[stiker: ${names}]`);
     }
     if (message.attachments?.size > 0) {
-        const count = message.attachments.size;
-        parts.push(count > 1 ? `[mengirim ${count} lampiran/gambar]` : "[mengirim gambar/lampiran]");
+        const attDescriptions = [...message.attachments.values()].map((att) => {
+            const name = att.name || "";
+            const isGif =
+                att.contentType === "image/gif" || /\.gif(\?|$)/i.test(name);
+            const isImage =
+                att.contentType?.startsWith("image/") || IMAGE_EXT_REGEX.test(name);
+            if (isGif) return name ? `[mengirim GIF: ${name}]` : "[mengirim GIF]";
+            if (isImage) return "[mengirim gambar]";
+            return name ? `[mengirim file: ${name}]` : "[mengirim lampiran]";
+        });
+        parts.push(attDescriptions.join(" "));
     }
     return parts.join(" ").trim();
+}
+
+function extractImageUrlsFromMessage(message) {
+    const urls = [];
+
+    if (message.attachments?.size > 0) {
+        for (const att of message.attachments.values()) {
+            const isImage =
+                att.contentType?.startsWith("image/") ||
+                IMAGE_EXT_REGEX.test(att.name || att.url || "");
+            if (isImage && (att.proxyURL || att.url)) {
+                urls.push(att.proxyURL || att.url);
+            }
+        }
+    }
+
+    if (message.stickers?.size > 0) {
+        for (const sticker of message.stickers.values()) {
+            // Format 3 = LOTTIE (JSON, bukan gambar raster); format 1=PNG, 2=APNG, 4=GIF
+            if (sticker.format !== 3 && sticker.url) {
+                urls.push(sticker.url);
+            }
+        }
+    }
+
+    if (message.embeds?.length > 0) {
+        for (const embed of message.embeds) {
+            const imgUrl =
+                embed.image?.proxyURL ||
+                embed.image?.url ||
+                embed.thumbnail?.proxyURL ||
+                embed.thumbnail?.url;
+            if (imgUrl) {
+                urls.push(imgUrl);
+            }
+        }
+    }
+
+    return [...new Set(urls)].slice(0, MAX_VISION_IMAGES);
+}
+
+async function fetchImageAsDataUrl(url) {
+    try {
+        const res = await axios.get(url, {
+            responseType: "arraybuffer",
+            timeout: 5000,
+            maxContentLength: MAX_IMAGE_BYTES,
+            headers: { "User-Agent": "GambolBot/1.0" },
+        });
+        const contentType = String(res.headers["content-type"] || "")
+            .split(";")[0]
+            .trim()
+            .toLowerCase();
+        if (!contentType.startsWith("image/")) {
+            return null;
+        }
+        const base64 = Buffer.from(res.data).toString("base64");
+        return `data:${contentType};base64,${base64}`;
+    } catch {
+        return null;
+    }
+}
+
+async function attachVisionMediaToMessages(channel, items, llmMessages, refMap) {
+    // Kumpulkan URL gambar/GIF/stiker dari batch pesan terbaru (maksimal MAX_VISION_IMAGES)
+    const msgIdToUrls = new Map();
+    let totalUrls = 0;
+
+    for (const item of items) {
+        if (totalUrls >= MAX_VISION_IMAGES) break;
+        let urls = Array.isArray(item.imageUrls) ? [...item.imageUrls] : [];
+
+        // Untuk link Tenor/Giphy, Discord kadang baru selesai unfurl embed beberapa detik setelah messageCreate
+        if (urls.length === 0 && item.needsEmbedRefresh && item.msgId) {
+            try {
+                const refreshed = await channel.messages.fetch(item.msgId);
+                urls = extractImageUrlsFromMessage(refreshed);
+            } catch {
+                // Abaikan jika gagal fetch ulang
+            }
+        }
+
+        if (urls.length > 0) {
+            const allowed = urls.slice(0, MAX_VISION_IMAGES - totalUrls);
+            msgIdToUrls.set(item.msgId, allowed);
+            totalUrls += allowed.length;
+        }
+    }
+
+    if (msgIdToUrls.size === 0) return 0;
+
+    // Map balik Discord msgId -> refCode ("mN") untuk menemukan posisi pesan di llmMessages
+    const msgIdToRefPrefix = new Map();
+    for (const [refCode, msgId] of refMap.entries()) {
+        msgIdToRefPrefix.set(msgId, `[${refCode}] `);
+    }
+
+    let attachedCount = 0;
+    for (const [msgId, urls] of msgIdToUrls.entries()) {
+        const dataUrls = (
+            await Promise.all(urls.map((u) => fetchImageAsDataUrl(u)))
+        ).filter(Boolean);
+        if (dataUrls.length === 0) continue;
+
+        const prefix = msgIdToRefPrefix.get(msgId);
+        if (!prefix) continue;
+
+        const targetIdx = llmMessages.findIndex(
+            (m) =>
+                m.role === "user" &&
+                typeof m.content === "string" &&
+                m.content.startsWith(prefix)
+        );
+        if (targetIdx === -1) continue;
+
+        llmMessages[targetIdx] = {
+            role: "user",
+            content: [
+                { type: "text", text: llmMessages[targetIdx].content },
+                ...dataUrls.map((dataUrl) => ({
+                    type: "image_url",
+                    image_url: { url: dataUrl },
+                })),
+            ],
+        };
+        attachedCount += dataUrls.length;
+    }
+
+    return attachedCount;
 }
 
 function loadBossStyleSamples() {
@@ -379,6 +543,215 @@ function buildBossStylePromptSection() {
     return `\n\nGaya chat asli terbaru dari Gambol Asli di server ini (PELAJARI diksi, singkatan, partikel, dan ritme bicaranya agar kamu makin mirip aslinya — JANGAN copy-paste mentah):\n${lines}`;
 }
 
+function loadMemberProfiles() {
+    try {
+        const raw = fs.readFileSync(MEMBER_PROFILES_FILE, "utf8");
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? parsed
+            : {};
+    } catch {
+        return {};
+    }
+}
+
+let memberProfiles = loadMemberProfiles();
+const analyzingMembers = new Set();
+
+async function saveMemberProfiles() {
+    try {
+        await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+        await fs.promises.writeFile(
+            MEMBER_PROFILES_FILE,
+            JSON.stringify(memberProfiles, null, 2),
+            "utf8"
+        );
+    } catch (err) {
+        console.warn("⚠️ Gagal menyimpan member-profiles.json:", err.message);
+    }
+}
+
+async function analyzeMemberProfile(userId) {
+    if (!process.env.OPENROUTER_API_KEY || analyzingMembers.has(userId)) return;
+    const profile = memberProfiles[userId];
+    if (!profile || profile.sampleMessages.length < 3) return;
+
+    analyzingMembers.add(userId);
+    try {
+        const aliasText =
+            profile.knownNames.length > 1
+                ? profile.knownNames.join(", ")
+                : profile.currentName;
+        const samplesText = profile.sampleMessages
+            .map((m) => `- "${m}"`)
+            .join("\n");
+
+        const res = await axios.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            {
+                model: OPENROUTER_MODEL,
+                messages: [
+                    {
+                        role: "system",
+                        content:
+                            'Kamu membantu meringkas karakter/modelan teman di server Discord dari contoh chatnya. Keluarkan HANYA JSON valid: {"panggilan": "panggilan santai pendek", "karakter": "1 kalimat singkat soal gaya bicara/sifat/humor dia", "catatan": ["maksimal 3 fakta singkat tentang hobi/kebiasaan dia"]}. Tulis dalam bahasa Indonesia santai & ringkas.',
+                    },
+                    {
+                        role: "user",
+                        content: `Nama saat ini: ${profile.currentName}\nNama/alias yang pernah dipakai: ${aliasText}\nProfil sebelumnya: ${profile.vibe || "-"} | ${Array.isArray(profile.notes) ? profile.notes.join("; ") : "-"}\nContoh chat terbaru:\n${samplesText}`,
+                    },
+                ],
+                temperature: 0.4,
+                max_tokens: 180,
+            },
+            {
+                headers: {
+                    Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+                    "Content-Type": "application/json",
+                },
+                timeout: 10000,
+            }
+        );
+
+        const raw = res.data?.choices?.[0]?.message?.content || "";
+        const match = raw.match(/\{[\s\S]*\}/);
+        if (!match) return;
+        const parsed = JSON.parse(match[0]);
+
+        if (typeof parsed.panggilan === "string" && parsed.panggilan.trim()) {
+            profile.preferredCall = parsed.panggilan.trim().slice(0, 30);
+        }
+        if (typeof parsed.karakter === "string" && parsed.karakter.trim()) {
+            profile.vibe = parsed.karakter.trim().slice(0, 140);
+        }
+        if (Array.isArray(parsed.catatan)) {
+            profile.notes = parsed.catatan
+                .map((n) => String(n || "").trim().slice(0, 80))
+                .filter(Boolean)
+                .slice(0, 3);
+        }
+        profile.lastAnalyzedCount = profile.messageCount;
+        await saveMemberProfiles();
+        console.log(`🧩 Profil karakter diperbarui: ${profile.currentName} (${profile.vibe || "-"})`);
+    } catch {
+        // Analisis karakter bersifat background, abaikan jika gagal
+    } finally {
+        analyzingMembers.delete(userId);
+    }
+}
+
+async function trackMemberMessage(user, member, rawText, triggerAnalyze = true) {
+    if (!user || user.bot) return;
+
+    const userId = user.id;
+    const currentName =
+        member?.displayName || user.globalName || user.username || "Unknown";
+
+    let profile = memberProfiles[userId];
+    if (!profile) {
+        profile = {
+            userId,
+            username: user.username || "",
+            currentName,
+            knownNames: [],
+            preferredCall: "",
+            vibe: "",
+            notes: [],
+            sampleMessages: [],
+            messageCount: 0,
+            lastAnalyzedCount: 0,
+            lastSeenAt: 0,
+        };
+        memberProfiles[userId] = profile;
+    }
+
+    profile.username = user.username || profile.username;
+    profile.currentName = currentName;
+    profile.lastSeenAt = Date.now();
+    profile.messageCount = (profile.messageCount || 0) + 1;
+
+    // Catat semua nama/alias yang pernah dipakai akun ini (berdasarkan User ID, jadi tetap kenal walau ganti nickname!)
+    const candidateNames = [member?.displayName, user.globalName, user.username]
+        .map((n) => (n || "").trim())
+        .filter(Boolean);
+
+    for (const name of candidateNames) {
+        const exists = profile.knownNames.some(
+            (existing) => existing.toLowerCase() === name.toLowerCase()
+        );
+        if (!exists) {
+            profile.knownNames.push(name);
+        }
+    }
+    if (profile.knownNames.length > 6) {
+        profile.knownNames = profile.knownNames.slice(-6);
+    }
+
+    // Simpan contoh kalimat bersih untuk mempelajari karakter/modelan anak ini
+    const cleaned = (rawText || "")
+        .replace(/<@!?\d+>/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    if (
+        cleaned &&
+        !cleaned.startsWith("/") &&
+        !/^https?:\/\/\S+$/i.test(cleaned) &&
+        cleaned.length >= 4 &&
+        cleaned.length <= 180
+    ) {
+        const lower = cleaned.toLowerCase();
+        profile.sampleMessages = profile.sampleMessages.filter(
+            (s) => s.toLowerCase() !== lower
+        );
+        profile.sampleMessages.push(cleaned);
+        if (profile.sampleMessages.length > MAX_MEMBER_SAMPLES) {
+            profile.sampleMessages = profile.sampleMessages.slice(-MAX_MEMBER_SAMPLES);
+        }
+    }
+
+    await saveMemberProfiles();
+
+    // Jalankan analisis karakter di background secara berkala
+    if (
+        triggerAnalyze &&
+        profile.sampleMessages.length >= 4 &&
+        (profile.lastAnalyzedCount === 0 ||
+            profile.messageCount - profile.lastAnalyzedCount >= MEMBER_ANALYZE_INTERVAL)
+    ) {
+        analyzeMemberProfile(userId).catch(() => {});
+    }
+}
+
+function buildMemberProfilesPromptSection(history) {
+    const activeUserIds = [
+        ...new Set(
+            history
+                .map((h) => h.userId)
+                .filter((id) => id && memberProfiles[id])
+        ),
+    ].slice(-8);
+
+    if (activeUserIds.length === 0) return "";
+
+    const lines = activeUserIds.map((id) => {
+        const p = memberProfiles[id];
+        const otherNames = p.knownNames.filter(
+            (n) => n.toLowerCase() !== (p.currentName || "").toLowerCase()
+        );
+        const aliasPart =
+            otherNames.length > 0 ? ` (juga dikenal: ${otherNames.join(", ")})` : "";
+        const callPart = p.preferredCall ? ` | panggilan: ${p.preferredCall}` : "";
+        const vibePart = p.vibe ? ` | karakter: ${p.vibe}` : "";
+        const notesPart =
+            Array.isArray(p.notes) && p.notes.length > 0
+                ? ` | catatan: ${p.notes.join("; ")}`
+                : "";
+        return `- ${p.currentName}${aliasPart}${callPart}${vibePart}${notesPart}`;
+    });
+
+    return `\n\nKenalan / profil anak-anak yang lagi ada di obrolan ini (ingat identitas mereka walau ganti nickname, dan sesuaikan gaya ngobrolmu dengan karakter masing-masing):\n${lines.join("\n")}`;
+}
+
 async function seedChannelHistoryFromDiscord(channel, beforeMessageId) {
     try {
         const fetchOptions = { limit: DISCORD_SEED_LIMIT };
@@ -404,12 +777,14 @@ async function seedChannelHistoryFromDiscord(channel, beforeMessageId) {
                 if (isMsgBoss) {
                     await recordBossStyleSample(msg.content);
                 }
+                await trackMemberMessage(msg.author, msg.member, msg.content, false);
                 const bossPrefix = isMsgBoss ? "[BOS / Gambol Asli] " : "";
                 const timeStr = formatWibTime(msg.createdTimestamp);
                 seeded.push({
                     role: "user",
                     content: `[${timeStr}] ${bossPrefix}${name}: ${contentText}`,
                     msgId: msg.id,
+                    userId: msg.author.id,
                 });
             }
         }
@@ -619,6 +994,7 @@ async function processBufferedMessages(channelId) {
                 role: "user",
                 content: item.content,
                 msgId: item.msgId,
+                userId: item.userId,
             });
         }
         const trimmedHistory = channelHistory.slice(-MAX_HISTORY);
@@ -664,6 +1040,18 @@ async function processBufferedMessages(channelId) {
 
         const { messages: llmMessages, refMap } = buildMessagesWithRefs(trimmedHistory);
         const bossStyleSection = buildBossStylePromptSection();
+        const memberProfilesSection = buildMemberProfilesPromptSection(trimmedHistory);
+
+        // Lampirkan visual gambar / GIF / stiker dari pesan terbaru jika ada (multimodal vision)
+        const visionCount = await attachVisionMediaToMessages(
+            channel,
+            items,
+            llmMessages,
+            refMap
+        );
+        if (visionCount > 0) {
+            console.log(`🖼️ [#${channelLabel}] Membaca ${visionCount} visual (gambar/GIF/stiker)`);
+        }
 
         // Minta AI memutuskan diam/balas, kecepatan, target reply, dan isi pesan TANPA memicu typing dulu
         const response = await axios.post(
@@ -673,7 +1061,7 @@ async function processBufferedMessages(channelId) {
                 messages: [
                     {
                         role: "system",
-                        content: `${SYSTEM_PROMPT}${bossStyleSection}\n\n${situationNote}`,
+                        content: `${SYSTEM_PROMPT}${bossStyleSection}${memberProfilesSection}\n\n${situationNote}`,
                     },
                     ...llmMessages,
                 ],
@@ -850,6 +1238,9 @@ client.on("messageCreate", async (message) => {
     if (isBoss) {
         recordBossStyleSample(message.content).catch(() => {});
     }
+    trackMemberMessage(message.author, message.member, message.content, true).catch(
+        () => {}
+    );
     let repliedToBot = false;
     let repliedToOtherHuman = false;
 
@@ -924,6 +1315,7 @@ client.on("messageCreate", async (message) => {
                         role: "user",
                         content: prev.content,
                         msgId: prev.msgId,
+                        userId: prev.userId,
                     });
                 }
             }
@@ -931,6 +1323,7 @@ client.on("messageCreate", async (message) => {
                 role: "user",
                 content: formattedInput,
                 msgId: message.id,
+                userId: message.author.id,
             });
             await saveChannelHistory(message.channelId, channelHistory);
         } catch (err) {
@@ -941,7 +1334,16 @@ client.on("messageCreate", async (message) => {
     }
 
     // Gabungkan pesan beruntun & tunggu jeda pantau sebelum memutuskan membalas
-    const bufferedItem = { content: formattedInput, msgId: message.id };
+    const imageUrls = extractImageUrlsFromMessage(message);
+    const needsEmbedRefresh =
+        GIF_LINK_REGEX.test(message.content || "") && imageUrls.length === 0;
+    const bufferedItem = {
+        content: formattedInput,
+        msgId: message.id,
+        userId: message.author.id,
+        imageUrls,
+        needsEmbedRefresh,
+    };
     const existing = pendingBuffers.get(message.channelId);
     if (existing) {
         clearTimeout(existing.timer);
