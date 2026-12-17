@@ -95,6 +95,17 @@ const client = new Client({
     ],
 });
 
+const slashCommands = [
+    {
+        name: "gamboljanganbrisik",
+        description: "Matikan bot supaya berhenti membalas chat",
+    },
+    {
+        name: "gambolbrisiksana",
+        description: "Aktifkan lagi bot supaya membalas chat",
+    },
+];
+
 client.once("ready", async () => {
     console.log(`✅ Bot login sebagai ${client.user.tag}`);
     if (allowedChannelIds.size === 0) {
@@ -105,19 +116,22 @@ client.once("ready", async () => {
     console.log(`🔊 Status bot: ${isMuted ? "DIAM (muted)" : "AKTIF"}`);
 
     try {
-        await client.application.commands.set([
-            {
-                name: "gamboljanganbrisik",
-                description: "Matikan bot supaya berhenti membalas chat",
-            },
-            {
-                name: "gambolbrisiksana",
-                description: "Aktifkan lagi bot supaya membalas chat",
-            },
-        ]);
-        console.log("⚡ Slash command /gamboljanganbrisik & /gambolbrisiksana terdaftar");
+        // Daftar per-guild supaya slash command langsung muncul instan
+        await client.application.commands.set([]);
+        for (const guild of client.guilds.cache.values()) {
+            await guild.commands.set(slashCommands);
+        }
+        console.log("⚡ Slash command /gamboljanganbrisik & /gambolbrisiksana terdaftar di semua server");
     } catch (err) {
         console.error("❌ Gagal mendaftarkan slash command:", err.message);
+    }
+});
+
+client.on("guildCreate", async (guild) => {
+    try {
+        await guild.commands.set(slashCommands);
+    } catch (err) {
+        console.error(`❌ Gagal daftar command di server ${guild.name}:`, err.message);
     }
 });
 
@@ -139,6 +153,23 @@ client.on("interactionCreate", async (interaction) => {
 
 client.on("messageCreate", async (message) => {
     if (message.author.bot) return;
+
+    const cmd = message.content.trim().toLowerCase();
+    if (cmd === "/gamboljanganbrisik") {
+        isMuted = true;
+        await saveBotState(true);
+        await message.channel.send("Oke deh, gue diem dulu 🤐");
+        console.log(`🔇 Bot dimatikan oleh ${message.author.tag}`);
+        return;
+    }
+    if (cmd === "/gambolbrisiksana") {
+        isMuted = false;
+        await saveBotState(false);
+        await message.channel.send("Gas, gue balik lagi nih 😎");
+        console.log(`🔊 Bot diaktifkan oleh ${message.author.tag}`);
+        return;
+    }
+
     if (!allowedChannelIds.has(message.channelId)) return;
     if (isMuted) return;
 
@@ -172,7 +203,7 @@ client.on("messageCreate", async (message) => {
                     {
                         role: "system",
                         content:
-                            "Namu kamu gambol, gausah perkenalan, tugas kamu pokoknya balesin chat orang-orang aja deh, pakai bahasa anak muda gen z, tapi gak norak dan berlebihan, soalnya kamu cool trapi kocak, jangan pakai gue, lu, janan ngengas mulu, sma chatnya pendek pendek aja",
+                            "Namu kamu gambol, gausah perkenalan, tugas kamu pokoknya balesin chat orang-orang aja deh, pakai bahasa anak muda gen z, tapi gak norak dan berlebihan, soalnya kamu cool tapi kocak, jangan pakai gue, lu, janan ngengas mulu, sama chatnya pendek pendek aja, tapi enggak ngegas, enggak marah, woles chill aja",
                     },
                     ...trimmedHistory,
                 ],
