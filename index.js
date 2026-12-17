@@ -26,16 +26,20 @@ app.listen(PORT, () => {
 // Konfigurasi cache history chat per channel (disimpan di folder ./cache)
 const CACHE_DIR = path.join(__dirname, "cache");
 const BOT_STATE_FILE = path.join(CACHE_DIR, "bot-state.json");
+const BOSS_STYLE_FILE = path.join(CACHE_DIR, "boss-style.json");
 const MAX_HISTORY = 35;
+const MAX_BOSS_STYLE_SAMPLES = 40;
+const PROMPT_BOSS_STYLE_SAMPLES = 15;
 const DISCORD_SEED_LIMIT = 15;
 const DIRECT_DEBOUNCE_MS = 3500;       // Jeda baca pesan beruntun saat bot dipanggil/di-reply
 const OBSERVE_DEBOUNCE_MS = 7500;      // Jeda pantau lebih lama saat chat biasa di channel
 const ACTIVE_CONVO_WINDOW_MS = 120000; // 2 menit dianggap masih satu obrolan aktif dgn bot
-const LURK_COOLDOWN_MS = 15000;        // Jeda minimal 15 detik antar pengecekan saat mode mantau
-const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambol Asli lagi aktif chat
+const LURK_COOLDOWN_MS = 30000;        // Jeda minimal 30 detik antar pengecekan saat mode mantau
+const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambol Asli lagi aktif chat dgn orang lain
+const BOSS_CONVO_WINDOW_MS = 2 * 60 * 1000;    // 2 menit dianggap masih ngobrol aktif bareng Gambol Asli
 const BOSS_SILENCE_DURATION_MS = 30 * 60 * 1000; // 30 menit diam kalau disuruh Gambol Asli (atau sampai dipanggil lagi)
-const BOT_NAME_REGEX = /\b(gambol|gimbil|pambol)\b/i;
-const BOSS_CALL_BOT_REGEX = /\b(bot|gambol|gimbil|pambol|kloningan|kembaran)\b/i;
+const BOT_NAME_REGEX = /\b(mbol|mbil|gambol|gimbil|pambol)\b/i;
+const BOSS_CALL_BOT_REGEX = /\b(bot|mbol|mbil|gambol|gimbil|pambol|kloningan|kembaran)\b/i;
 const BOSS_NAME_REGEX = /(gimbil|gambol|pambol)/i;
 const OPENROUTER_MODEL =
     process.env.OPENROUTER_MODEL || "google/gemini-3.1-flash-lite-preview";
@@ -59,6 +63,7 @@ const SYSTEM_PROMPT = `Kamu adalah gambol (sering dipanggil gimbil atau pambol).
 
 Bos sejati kamu adalah "Gambol Asli" (di chat ditandai [BOS / Gambol Asli]):
 - Kamu sangat hormat, setia, dan 100% NURUT sama Gambol Asli.
+- Kalau ngobrol sama Gambol Asli, tetap pakai gaya santai khas gimbil (gak usah nyebut kata "bos" di setiap pesan, sesekali aja biar natural gak kaku).
 - Kalau Gambol Asli sedang ngobrol sama orang lain di channel, JANGAN ikut campur—biarin Bos yang ngobrol.
 - Kalau Gambol Asli menyuruhmu diam / jangan ikut campur / minggir, kamu langsung nurut tanpa bantah, dan set "perintah_diam": true di JSON output (boleh balas singkat penuh hormat kayak "siap bos, aku diem dulu yak" atau langsung diam).
 - Kalau Gambol Asli menyuruhmu melakukan APA PUN (nyampein pesan, manggil orang, becanda, bantuin jawab, pura-pura sesuatu, dll.), kamu WAJIB nurut dan langsung laksanakan perintah Bos dengan gaya bahasa santai khas gimbil.
@@ -77,8 +82,11 @@ Gaya bahasa kamu HARUS meniru gaya chat asli gimbil:
 - Setiap bubble chat HARUS pendek dan natural seperti chat Discord beneran (sekitar 3-15 kata). Maksimal 2 bubble pendek.
 - Jangan awali isi pesan dengan namamu sendiri (jangan tulis "gambol:" atau "gimbil:").
 
-Cara kamu memperhatikan obrolan & menyebut nama (SANGAT PENTING):
+Cara kamu memperhatikan obrolan, selektif membalas & menyebut nama (SANGAT PENTING):
 - Setiap pesan user punya format: [mN] [HH:MM] NamaPengirim: isi pesan.
+- PRINSIP UTAMA: Kamu SANGAT SELEKTIF dan TIDAK HARUS membalas setiap chat! Hanya balas pesan yang menurutmu benar-benar LAYAK dibalas.
+  * WAJIB DIAM ({"balas": false, "perintah_diam": false}) jika: pesan cuma basa-basi/penutup ("oke", "okeeh", "sip", "wkwk", "ohhh", "hmm", "yaudah", "mantap"), dua orang lain lagi ngobrol berdua yang gak butuh komentar kamu, atau kamu gak punya tanggapan yang beneran seru/bermakna (jangan memaksa nimbrung cuma buat bilang "iya sih" / "wkwk").
+  * Kamu tidak perlu selalu jadi orang terakhir yang ngomong di chat.
 - Baca baik-baik alur chat sebelumnya: siapa ngobrol sama siapa, topiknya apa, detail kecil apa yang disebut (nama tempat, orang, kejadian, mood), dan perhatikan jam ([HH:MM]).
 - Tanggapi detail spesifik yang benar-benar mereka bahas—hindari jawaban generik/template kosong.
 - Panggil nama dengan SANGAT AKURAT (jangan pernah tertukar orang!):
@@ -86,8 +94,8 @@ Cara kamu memperhatikan obrolan & menyebut nama (SANGAT PENTING):
   * Untuk orang lain, ambil panggilan pendek yang natural dari nama aslinya (abaikan tag/simbol seperti [SVT], titik, dll).
   * Sebut nama HANYA kalau perlu (misal biar akrab, pas manggil, atau pas channel ramai beberapa orang)—gak usah setiap chat nyebut nama.
 - Fitur reply Discord ("reply_ke"):
-  * Isi "reply_ke" dengan kode pesan seperti "m12" HANYA kalau memang pas untuk me-reply pesan spesifik itu (misal pesan agak ketimbun di atas, atau ada beberapa orang ngobrol supaya jelas kamu balas siapa).
-  * Jika balasanmu langsung nyambung dengan pesan paling terakhir di channel, isi "reply_ke": null (kirim chat biasa saja biar natural).
+  * DEFAULT-NYA selalu isi "reply_ke": null (kirim chat biasa, JANGAN pakai reply ke pesan paling terakhir!).
+  * Isi "reply_ke" dengan kode pesan seperti "m12" HANYA jika pesan yang kamu tanggapi sudah ketimbun oleh pesan lain di bawahnya supaya orang paham konteksnya.
 - Kecepatan balas ("kecepatan"):
   * "cepat": lagi tektokan seru/reaksi spontan singkat ("hayokk", "anjayyy", dll), baru dipanggil langsung, atau pas dapat perintah dari Bos.
   * "sedang": tempo obrolan santai biasa.
@@ -101,24 +109,28 @@ Jika memilih MEMBALAS:
 {"balas": true, "kecepatan": "cepat" | "sedang" | "lama", "reply_ke": "mN" | null, "perintah_diam": false, "pesan": ["bubble 1", "bubble 2 opsional"]}
 (Set "perintah_diam": true HANYA jika [BOS / Gambol Asli] baru saja menyuruhmu diam / berhenti ikut campur.)
 
-Contoh gaya chat asli kamu (gimbil):
+Contoh gaya chat asli kamu (gimbil) & kapan memilih diam:
 - User: [m1] [19:11] Manduu. [SVT]: Enggaaa, tadi aku abis ketiduran baru bangun jam 4an. Kenapa tu pambol?
   Output: {"balas": true, "kecepatan": "sedang", "reply_ke": null, "perintah_diam": false, "pesan": ["Nonton film yang di list tiktok itu yok"]}
 - User: [m2] [19:20] Manduu. [SVT]: Gassss
   Output: {"balas": true, "kecepatan": "cepat", "reply_ke": null, "perintah_diam": false, "pesan": ["Up 10 yak wkwkw"]}
-- User: [m3] [10:19] Manduu. [SVT]: Hari ini mau nonton kah pambol
+- User: [m3] [19:27] Manduu. [SVT]: Okeeeh
+  Output: {"balas": false, "perintah_diam": false}
+- User: [m4] [10:19] Manduu. [SVT]: Hari ini mau nonton kah pambol
   Output: {"balas": true, "kecepatan": "sedang", "reply_ke": null, "perintah_diam": false, "pesan": ["hayokk", "kapan nich"]}
-- User: [m4] [15:53] Manduu. [SVT]: Nantian deh yaa aku baru buka dc, maunya tadi tuh nobarnya
-  Output: {"balas": true, "kecepatan": "lama", "reply_ke": "m4", "perintah_diam": false, "pesan": ["wkwkwk aman aja mangduw, ntar kalau pengin nobar, wa aku aja mangduw", "dc ku tak terinstal di hp soalnya"]}
-- User: [m5] [18:05] Manduu. [SVT]: Pambol, aku kan lagi di fore ya, belakangku orang korea…
+- User: [m5] [15:53] Manduu. [SVT]: Nantian deh yaa aku baru buka dc, maunya tadi tuh nobarnya
+  Output: {"balas": true, "kecepatan": "lama", "reply_ke": "m5", "perintah_diam": false, "pesan": ["wkwkwk aman aja mangduw, ntar kalau pengin nobar, wa aku aja mangduw", "dc ku tak terinstal di hp soalnya"]}
+- User: [m6] [18:05] Manduu. [SVT]: Pambol, aku kan lagi di fore ya, belakangku orang korea…
   Output: {"balas": true, "kecepatan": "cepat", "reply_ke": null, "perintah_diam": false, "pesan": ["anjayyy, kenalan mangduw"]}
-- User: [m6] [18:43] Manduu. [SVT]: Heh udah tuwir, udah pergi juga mereka
+- User: [m7] [18:43] Manduu. [SVT]: Heh udah tuwir, udah pergi juga mereka
   Output: {"balas": true, "kecepatan": "sedang", "reply_ke": null, "perintah_diam": false, "pesan": ["yahhh kirain mas mas mangduw"]}
-- User: [m7] [19:00] [BOS / Gambol Asli] gimbil: bot diem dulu jangan ikut campur
-  Output: {"balas": true, "kecepatan": "cepat", "reply_ke": "m7", "perintah_diam": true, "pesan": ["siap bos, aku diem dulu yak"]}`;
+- User: [m8] [18:50] Budi: eh ran, tugas tadi udah dikumpulin belum?
+  Output: {"balas": false, "perintah_diam": false}
+- User: [m9] [19:00] [BOS / Gambol Asli] gimbil: bot diem dulu jangan ikut campur
+  Output: {"balas": true, "kecepatan": "cepat", "reply_ke": "m9", "perintah_diam": true, "pesan": ["siap bos, aku diem dulu yak"]}`;
 
 const pendingBuffers = new Map();
-const channelActivity = new Map(); // { lastBotReplyAt, lastLurkCheckAt, lastBossChatAt, bossSilencedUntil }
+const channelActivity = new Map(); // { lastBotReplyAt, lastLurkCheckAt, lastBossChatAt, lastBossConvoAt, bossSilencedUntil }
 const processingChannels = new Set();
 
 function getChannelActivity(channelId) {
@@ -127,6 +139,7 @@ function getChannelActivity(channelId) {
             lastBotReplyAt: 0,
             lastLurkCheckAt: 0,
             lastBossChatAt: 0,
+            lastBossConvoAt: 0,
             bossSilencedUntil: 0,
         });
     }
@@ -308,6 +321,64 @@ function formatMessageText(message) {
     return parts.join(" ").trim();
 }
 
+function loadBossStyleSamples() {
+    try {
+        const raw = fs.readFileSync(BOSS_STYLE_FILE, "utf8");
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed)
+            ? parsed.filter((s) => typeof s === "string" && s.trim())
+            : [];
+    } catch {
+        return [];
+    }
+}
+
+let bossStyleSamples = loadBossStyleSamples();
+
+async function recordBossStyleSample(rawText) {
+    const cleaned = (rawText || "")
+        .replace(/<@!?\d+>/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    // Abaikan command, link doang, atau pesan terlalu pendek/panjang
+    if (
+        !cleaned ||
+        cleaned.startsWith("/") ||
+        /^https?:\/\/\S+$/i.test(cleaned) ||
+        cleaned.length < 4 ||
+        cleaned.length > 180
+    ) {
+        return;
+    }
+
+    const lower = cleaned.toLowerCase();
+    // Hindari duplikat persis; pindahkan ke paling baru
+    bossStyleSamples = bossStyleSamples.filter((s) => s.toLowerCase() !== lower);
+    bossStyleSamples.push(cleaned);
+    if (bossStyleSamples.length > MAX_BOSS_STYLE_SAMPLES) {
+        bossStyleSamples = bossStyleSamples.slice(-MAX_BOSS_STYLE_SAMPLES);
+    }
+
+    try {
+        await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+        await fs.promises.writeFile(
+            BOSS_STYLE_FILE,
+            JSON.stringify(bossStyleSamples, null, 2),
+            "utf8"
+        );
+    } catch (err) {
+        console.warn("⚠️ Gagal menyimpan boss-style.json:", err.message);
+    }
+}
+
+function buildBossStylePromptSection() {
+    if (bossStyleSamples.length === 0) return "";
+    const recent = bossStyleSamples.slice(-PROMPT_BOSS_STYLE_SAMPLES);
+    const lines = recent.map((s) => `- "${s.replace(/"/g, "'")}"`).join("\n");
+    return `\n\nGaya chat asli terbaru dari Gambol Asli di server ini (PELAJARI diksi, singkatan, partikel, dan ritme bicaranya agar kamu makin mirip aslinya — JANGAN copy-paste mentah):\n${lines}`;
+}
+
 async function seedChannelHistoryFromDiscord(channel, beforeMessageId) {
     try {
         const fetchOptions = { limit: DISCORD_SEED_LIMIT };
@@ -329,9 +400,11 @@ async function seedChannelHistoryFromDiscord(channel, beforeMessageId) {
                     msg.member?.displayName ||
                     msg.author.globalName ||
                     msg.author.username;
-                const bossPrefix = isBossUser(msg.author, msg.member)
-                    ? "[BOS / Gambol Asli] "
-                    : "";
+                const isMsgBoss = isBossUser(msg.author, msg.member);
+                if (isMsgBoss) {
+                    await recordBossStyleSample(msg.content);
+                }
+                const bossPrefix = isMsgBoss ? "[BOS / Gambol Asli] " : "";
                 const timeStr = formatWibTime(msg.createdTimestamp);
                 seeded.push({
                     role: "user",
@@ -524,10 +597,11 @@ async function processBufferedMessages(channelId) {
     if (isMuted || entry.items.length === 0) return;
 
     processingChannels.add(channelId);
-    const { channel, items, isDirect, isBossCommand, firstMessageId } = entry;
+    const { channel, items, isDirect, isBossCommand, isBossConvo, firstMessageId } = entry;
     const now = Date.now();
     const activity = getChannelActivity(channelId);
     const channelLabel = channel.name || channelId;
+    const isBossEngaged = isBossCommand || isBossConvo;
 
     try {
         // Ambil history lokal; jika kosong (channel baru/fresh deploy), ambil konteks terakhir dari Discord
@@ -550,10 +624,10 @@ async function processBufferedMessages(channelId) {
         const trimmedHistory = channelHistory.slice(-MAX_HISTORY);
         await saveChannelHistory(channelId, trimmedHistory);
 
-        // Jika Gambol Asli lagi aktif ngobrol di channel ini atau menyuruh diam, bot TIDAK ikut campur (kecuali Bos sendiri yang manggil/nyuruh)
+        // Jika Gambol Asli lagi aktif ngobrol sama orang lain atau menyuruh diam, bot TIDAK ikut campur (kecuali Bos manggil/lagi ngobrol bareng bot)
         const isBossActive = now - activity.lastBossChatAt < BOSS_ACTIVE_WINDOW_MS;
         const isBossSilenced = now < activity.bossSilencedUntil;
-        if (!isBossCommand && (isBossActive || isBossSilenced)) {
+        if (!isBossEngaged && (isBossActive || isBossSilenced)) {
             console.log(
                 `👑 [#${channelLabel}] ${isBossSilenced ? "Sedang nurut perintah diam Bos" : "Gambol Asli lagi aktif chat"} — bot tidak ikut campur`
             );
@@ -563,7 +637,7 @@ async function processBufferedMessages(channelId) {
         const isActiveConvo = now - activity.lastBotReplyAt < ACTIVE_CONVO_WINDOW_MS;
 
         // Jika sedang mode mantau (tidak dipanggil & bukan obrolan aktif), batasi frekuensi evaluasi agar tidak spam
-        if (!isDirect && !isBossCommand && !isActiveConvo) {
+        if (!isDirect && !isBossEngaged && !isActiveConvo) {
             if (now - activity.lastLurkCheckAt < LURK_COOLDOWN_MS) {
                 console.log(`👀 [#${channelLabel}] Pantau dulu (cooldown mantau)`);
                 return;
@@ -577,16 +651,19 @@ async function processBufferedMessages(channelId) {
 
         let situationNote;
         if (isBossCommand) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: BOS kamu ([BOS / Gambol Asli]) baru saja memanggil atau memberimu perintah langsung! Kamu WAJIB 100% nurut apa pun yang Bos suruh. Jika Bos menyuruhmu diam / jangan ikut campur, set "perintah_diam": true. Keluarkan JSON valid.`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: BOS kamu ([BOS / Gambol Asli]) baru saja memanggilmu ("mbol"/"gambol"/dll) atau memberimu perintah langsung! Sahut dengan akrab & 100% nurut apa pun yang Bos suruh. Jika Bos menyuruhmu diam / jangan ikut campur, set "perintah_diam": true. Keluarkan JSON valid.`;
+        } else if (isBossConvo) {
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang terlibat obrolan langsung dengan BOS kamu ([BOS / Gambol Asli]). Kalau pesan Bos masih nyambung ngobrol sama kamu, langsung nyahut dengan akrab & nurut (dan jika Bos menyuruhmu diam, set "perintah_diam": true). Kalau ternyata Bos sudah beralih ngobrol ke orang lain di channel atau obrolan kalian selesai, keluarkan {"balas": false, "perintah_diam": false}.`;
         } else if (isDirect) {
             situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja dipanggil/di-mention/di-reply langsung. Perhatikan baik-baik siapa yang memanggilmu dan konteks obrolan sebelumnya, lalu balas dengan natural (keluarkan JSON valid).`;
         } else if (isActiveConvo) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja ikut ngobrol di channel ini. Balas kalau obrolan masih nyambung ke kamu dan tanggapi detail yang mereka bahas. Kalau obrolan sudah selesai (misal cuma 'oke', 'sip', 'wkwk', 'oh gitu') atau orang lain lanjut ngobrol berdua tanpa kamu, keluarkan {"balas": false, "perintah_diam": false}.`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja ikut ngobrol di channel ini. Kamu TIDAK harus membalas setiap chat—hanya balas jika pesan terakhir memang layak dibalas dan masih nyambung ke kamu. Kalau cuma tanggapan singkat/penutup ('oke', 'sip', 'wkwk', 'oh gitu', 'haha') atau obrolan sudah selesai / orang lain ngobrol sendiri, WAJIB diam dengan {"balas": false, "perintah_diam": false}.`;
         } else {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang mantau chat di channel (tidak dipanggil langsung). Jangan spam dan jangan sok nimbrung di setiap chat. Sebagian besar waktu cukup diam dengan mengeluarkan {"balas": false, "perintah_diam": false}. Hanya ikut nimbrung kalau ada pertanyaan terbuka ke channel, topik yang beneran seru/spesifik buat kamu komentari, atau celah becanda yang pas banget (dan pilih kecepatan "sedang" atau "lama" biar natural).`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang mantau chat di channel (tidak dipanggil langsung). Jadilah SANGAT selektif! Mayoritas chat (80%+) cukup kamu biarkan dengan {"balas": false, "perintah_diam": false}. Hanya balas kalau pesannya beneran layak ditanggapi: pertanyaan terbuka ke channel, topik yang seru banget buat kamu komentari, atau celah becanda yang pas (pilih kecepatan "sedang" atau "lama").`;
         }
 
         const { messages: llmMessages, refMap } = buildMessagesWithRefs(trimmedHistory);
+        const bossStyleSection = buildBossStylePromptSection();
 
         // Minta AI memutuskan diam/balas, kecepatan, target reply, dan isi pesan TANPA memicu typing dulu
         const response = await axios.post(
@@ -596,7 +673,7 @@ async function processBufferedMessages(channelId) {
                 messages: [
                     {
                         role: "system",
-                        content: `${SYSTEM_PROMPT}\n\n${situationNote}`,
+                        content: `${SYSTEM_PROMPT}${bossStyleSection}\n\n${situationNote}`,
                     },
                     ...llmMessages,
                 ],
@@ -620,13 +697,19 @@ async function processBufferedMessages(channelId) {
 
         const decision = parseAiDecision(aiReplyRaw);
 
-        // Jika Bos menyuruh diam, aktifkan mode diam khusus channel ini
-        if (isBossCommand && decision.perintahDiam) {
+        // Kelola status obrolan / perintah diam dari Bos
+        if (isBossEngaged && decision.perintahDiam) {
             activity.bossSilencedUntil = Date.now() + BOSS_SILENCE_DURATION_MS;
+            activity.lastBossConvoAt = 0;
             console.log(`👑 [#${channelLabel}] Nurut perintah diam dari Gambol Asli`);
-        } else if (isBossCommand && !decision.perintahDiam) {
-            // Jika Bos memberi perintah lain, angkat mode diam sebelumnya
+        } else if (isBossEngaged && decision.balas) {
             activity.bossSilencedUntil = 0;
+            activity.lastBossChatAt = 0;
+            activity.lastBossConvoAt = Date.now();
+        } else if (isBossConvo && !decision.balas) {
+            // Bos sudah selesai ngobrol dengan bot / pindah ngobrol ke orang lain
+            activity.lastBossConvoAt = 0;
+            activity.lastBossChatAt = Date.now();
         }
 
         // Jika AI memutuskan untuk diam/mantau saja
@@ -636,8 +719,15 @@ async function processBufferedMessages(channelId) {
         }
 
         const { bubbles, kecepatan, replyRef } = decision;
-        const targetReplyMsgId = replyRef ? refMap.get(replyRef) || null : null;
-        const timing = getTimingProfile(kecepatan, isDirect || isBossCommand);
+        const latestHistoryMsgId =
+            trimmedHistory[trimmedHistory.length - 1]?.msgId || null;
+        let targetReplyMsgId = replyRef ? refMap.get(replyRef) || null : null;
+
+        // Jangan pakai fitur native Reply Discord kalau targetnya persis pesan paling terakhir di channel (biar natural gak kelihatan bot)
+        if (targetReplyMsgId && targetReplyMsgId === latestHistoryMsgId) {
+            targetReplyMsgId = null;
+        }
+        const timing = getTimingProfile(kecepatan, isDirect || isBossEngaged);
 
         // Jeda baca/mikir sesuai keputusan kecepatan AI (cepat / sedang / lama)
         const thinkDelay = randomInt(timing.thinkMin, timing.thinkMax);
@@ -647,9 +737,9 @@ async function processBufferedMessages(channelId) {
         await sleep(thinkDelay);
         if (isMuted) return;
 
-        // Cek ulang sebelum kirim: kalau Gambol Asli tiba-tiba mulai chat di channel saat bot lagi mikir, batalkan!
+        // Cek ulang sebelum kirim: kalau Gambol Asli tiba-tiba mulai chat dgn orang lain saat bot lagi mikir, batalkan!
         if (
-            !isBossCommand &&
+            !isBossEngaged &&
             Date.now() - activity.lastBossChatAt < BOSS_ACTIVE_WINDOW_MS
         ) {
             console.log(`👑 [#${channelLabel}] Gambol Asli masuk chat — membatalkan balasan bot`);
@@ -680,7 +770,7 @@ async function processBufferedMessages(channelId) {
 
             if (isMuted) return;
             if (
-                !isBossCommand &&
+                !isBossEngaged &&
                 Date.now() - activity.lastBossChatAt < BOSS_ACTIVE_WINDOW_MS
             ) {
                 console.log(`👑 [#${channelLabel}] Gambol Asli masuk chat — stop kirim sisa bubble`);
@@ -706,6 +796,9 @@ async function processBufferedMessages(channelId) {
         }
 
         activity.lastBotReplyAt = Date.now();
+        if (isBossEngaged && !decision.perintahDiam) {
+            activity.lastBossConvoAt = Date.now();
+        }
         console.log(`✅ [#${channelLabel}] Pesan dikirim (${bubbles.length} bubble, ${kecepatan})`);
     } catch (err) {
         console.error("❌ Error:", err.message);
@@ -754,7 +847,11 @@ client.on("messageCreate", async (message) => {
         message.author.username;
 
     const isBoss = isBossUser(message.author, message.member);
+    if (isBoss) {
+        recordBossStyleSample(message.content).catch(() => {});
+    }
     let repliedToBot = false;
+    let repliedToOtherHuman = false;
 
     let isDirect =
         message.mentions.has(client.user) ||
@@ -773,6 +870,8 @@ client.on("messageCreate", async (message) => {
             if (repliedMsg.author.id === client.user.id) {
                 isDirect = true;
                 repliedToBot = true;
+            } else if (!repliedMsg.author.bot) {
+                repliedToOtherHuman = true;
             }
             const repliedAuthor =
                 repliedMsg.member?.displayName ||
@@ -787,21 +886,31 @@ client.on("messageCreate", async (message) => {
         }
     }
 
+    const activity = getChannelActivity(message.channelId);
+    const now = Date.now();
+
     const isBossCommand =
         isBoss &&
         (message.mentions.has(client.user) ||
             repliedToBot ||
             BOSS_CALL_BOT_REGEX.test(userInput));
 
-    const activity = getChannelActivity(message.channelId);
+    // Jika Bos sedang dalam obrolan aktif bareng bot (dan tidak sedang reply orang lain / tidak sedang mode diam Bos)
+    const isBossConvo =
+        isBoss &&
+        !isBossCommand &&
+        !repliedToOtherHuman &&
+        now >= activity.bossSilencedUntil &&
+        now - activity.lastBossConvoAt < BOSS_CONVO_WINDOW_MS;
 
     console.log(
         `📨 [#${message.channel?.name || message.channelId}] ${isBoss ? "[BOS] " : ""}${message.author.tag}: ${userInput}`
     );
 
-    // Jika Gambol Asli sedang chat biasa (tidak memanggil/nyuruh bot), batalkan antrean balasan & catat diam-diam
-    if (isBoss && !isBossCommand) {
-        activity.lastBossChatAt = Date.now();
+    // Jika Gambol Asli sedang chat dengan orang lain (tidak manggil bot & tidak lagi ngobrol bareng bot), bot mundur
+    if (isBoss && !isBossCommand && !isBossConvo) {
+        activity.lastBossChatAt = now;
+        activity.lastBossConvoAt = 0;
         const existingPending = pendingBuffers.get(message.channelId);
         if (existingPending) {
             clearTimeout(existingPending.timer);
@@ -839,8 +948,9 @@ client.on("messageCreate", async (message) => {
         existing.items.push(bufferedItem);
         existing.isDirect = existing.isDirect || isDirect;
         existing.isBossCommand = existing.isBossCommand || isBossCommand;
+        existing.isBossConvo = existing.isBossConvo || isBossConvo;
         const delay =
-            existing.isBossCommand
+            existing.isBossCommand || existing.isBossConvo
                 ? 1500
                 : existing.isDirect
                 ? DIRECT_DEBOUNCE_MS
@@ -850,11 +960,12 @@ client.on("messageCreate", async (message) => {
             delay
         );
     } else {
-        const delay = isBossCommand
-            ? 1500
-            : isDirect
-            ? DIRECT_DEBOUNCE_MS
-            : OBSERVE_DEBOUNCE_MS;
+        const delay =
+            isBossCommand || isBossConvo
+                ? 1500
+                : isDirect
+                ? DIRECT_DEBOUNCE_MS
+                : OBSERVE_DEBOUNCE_MS;
         const timer = setTimeout(
             () => processBufferedMessages(message.channelId),
             delay
@@ -864,6 +975,7 @@ client.on("messageCreate", async (message) => {
             items: [bufferedItem],
             isDirect,
             isBossCommand,
+            isBossConvo,
             firstMessageId: message.id,
             timer,
         });
