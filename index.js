@@ -1,10 +1,15 @@
 require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
+const { spawn } = require("child_process");
 const { Client, GatewayIntentBits } = require("discord.js");
 const {
     joinVoiceChannel,
     getVoiceConnection,
+    createAudioPlayer,
+    createAudioResource,
+    AudioPlayerStatus,
+    StreamType,
     VoiceConnectionStatus,
 } = require("@discordjs/voice");
 const axios = require("axios");
@@ -747,6 +752,215 @@ async function executeBossActions(sourceChannel, actions) {
 
 const VOICE_ALONE_TIMEOUT_MS = 2 * 60 * 1000; // 2 menit sendirian -> keluar otomatis
 const voiceAloneTimers = new Map();
+const musicStates = new Map(); // guildId -> { player, queue, current, textChannel, ytdlpProc, ffmpegProc }
+
+function cleanupMusicProcesses(state) {
+    if (!state) return;
+    if (state.ffmpegProc) {
+        try {
+            state.ffmpegProc.kill("SIGKILL");
+        } catch {}
+        state.ffmpegProc = null;
+    }
+    if (state.ytdlpProc) {
+        try {
+            state.ytdlpProc.kill("SIGKILL");
+        } catch {}
+        state.ytdlpProc = null;
+    }
+}
+
+function getOrCreateMusicState(guild) {
+    let state = musicStates.get(guild.id);
+    if (state) return state;
+
+    const player = createAudioPlayer();
+    state = {
+        player,
+        queue: [],
+        current: null,
+        textChannel: null,
+        ytdlpProc: null,
+        ffmpegProc: null,
+    };
+
+    player.on(AudioPlayerStatus.Idle, () => {
+        cleanupMusicProcesses(state);
+        state.current = null;
+        playNextInQueue(guild);
+    });
+
+    player.on("error", (err) => {
+        console.warn(`⚠️ AudioPlayer error (${guild.name}):`, err.message);
+        cleanupMusicProcesses(state);
+        state.current = null;
+        playNextInQueue(guild);
+    });
+
+    musicStates.set(guild.id, state);
+    return state;
+}
+
+function stopGuildMusic(guildId) {
+    const state = musicStates.get(guildId);
+    if (!state) return;
+    state.queue = [];
+    state.current = null;
+    cleanupMusicProcesses(state);
+    try {
+        state.player.stop(true);
+    } catch {}
+}
+
+function searchYoutubeTrack(query) {
+    return new Promise((resolve, reject) => {
+        const trimmed = String(query || "").trim();
+        if (!trimmed) return reject(new Error("Judul atau link lagu kosong"));
+
+        const isUrl = /^https?:\/\//i.test(trimmed);
+        const target = isUrl ? trimmed : `ytsearch1:${trimmed}`;
+
+        const proc = spawn("yt-dlp", [
+            "--no-playlist",
+            "--dump-single-json",
+            "--no-warnings",
+            target,
+        ]);
+
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (d) => {
+            stdout += d.toString();
+        });
+        proc.stderr.on("data", (d) => {
+            stderr += d.toString();
+        });
+
+        proc.on("error", (err) => {
+            reject(new Error(`yt-dlp belum terinstall atau gagal dijalankan (${err.message})`));
+        });
+
+        proc.on("close", (code) => {
+            if (code !== 0 || !stdout.trim()) {
+                return reject(new Error(stderr.trim() || "Lagu tidak ditemukan"));
+            }
+            try {
+                const data = JSON.parse(stdout);
+                const entry = Array.isArray(data.entries) ? data.entries[0] : data;
+                if (!entry || (!entry.webpage_url && !entry.url)) {
+                    return reject(new Error("Lagu tidak ditemukan"));
+                }
+                resolve({
+                    title: entry.title || trimmed,
+                    url: entry.webpage_url || entry.url,
+                });
+            } catch (err) {
+                reject(new Error(`Gagal membaca info lagu (${err.message})`));
+            }
+        });
+    });
+}
+
+function playNextInQueue(guild) {
+    const state = musicStates.get(guild.id);
+    if (!state) return;
+
+    if (state.queue.length === 0) {
+        state.current = null;
+        return;
+    }
+
+    const conn = getVoiceConnection(guild.id);
+    if (!conn) {
+        state.queue = [];
+        state.current = null;
+        return;
+    }
+
+    const track = state.queue.shift();
+    state.current = track;
+    cleanupMusicProcesses(state);
+
+    const ytdlpProc = spawn("yt-dlp", [
+        "-f",
+        "bestaudio/best",
+        "--no-playlist",
+        "--no-warnings",
+        "-o",
+        "-",
+        track.url,
+    ]);
+
+    const ffmpegProc = spawn("ffmpeg", [
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-vn",
+        "-f",
+        "ogg",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "96k",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "pipe:1",
+    ]);
+
+    state.ytdlpProc = ytdlpProc;
+    state.ffmpegProc = ffmpegProc;
+
+    ytdlpProc.stdout.pipe(ffmpegProc.stdin);
+    ytdlpProc.stdout.on("error", () => {});
+    ffmpegProc.stdin.on("error", () => {});
+
+    ytdlpProc.on("error", (err) => {
+        console.warn("⚠️ yt-dlp stream error:", err.message);
+    });
+    ffmpegProc.on("error", (err) => {
+        console.warn("⚠️ ffmpeg stream error:", err.message);
+    });
+
+    const resource = createAudioResource(ffmpegProc.stdout, {
+        inputType: StreamType.OggOpus,
+    });
+
+    conn.subscribe(state.player);
+    state.player.play(resource);
+    console.log(`🎵 Memutar di ${guild.name}: ${track.title}`);
+
+    if (state.textChannel) {
+        state.textChannel.send(`🎵 Lagi muter: **${track.title}**`).catch(() => {});
+    }
+}
+
+function connectToGuildVoice(guild, targetVoice) {
+    clearVoiceAloneTimer(guild.id);
+    const existing = getVoiceConnection(guild.id);
+    if (existing && existing.joinConfig?.channelId === targetVoice.id) {
+        return existing;
+    }
+    const connection = joinVoiceChannel({
+        channelId: targetVoice.id,
+        guildId: guild.id,
+        adapterCreator: guild.voiceAdapterCreator,
+        selfDeaf: false,
+        selfMute: false,
+    });
+    connection.on(VoiceConnectionStatus.Disconnected, () => {
+        clearVoiceAloneTimer(guild.id);
+        stopGuildMusic(guild.id);
+        try {
+            connection.destroy();
+        } catch {}
+    });
+    console.log(`🔊 Gabung voice channel #${targetVoice.name}`);
+    setTimeout(() => checkVoiceAloneState(guild), 1500);
+    return connection;
+}
 
 function clearVoiceAloneTimer(guildId) {
     const existing = voiceAloneTimers.get(guildId);
@@ -784,6 +998,7 @@ function checkVoiceAloneState(guild) {
                 const ch = chId ? guild.channels.cache.get(chId) : null;
                 const humansNow = ch ? ch.members.filter((m) => !m.user.bot).size : 0;
                 if (humansNow === 0) {
+                    stopGuildMusic(guild.id);
                     conn.destroy();
                     console.log(`👋 Keluar dari voice #${ch?.name || chId} karena sendirian 2 menit`);
                 }
@@ -864,22 +1079,7 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId) {
                 continue;
             }
             try {
-                clearVoiceAloneTimer(guild.id);
-                const connection = joinVoiceChannel({
-                    channelId: targetVoice.id,
-                    guildId: guild.id,
-                    adapterCreator: guild.voiceAdapterCreator,
-                    selfDeaf: false,
-                    selfMute: true,
-                });
-                connection.on(VoiceConnectionStatus.Disconnected, () => {
-                    clearVoiceAloneTimer(guild.id);
-                    try {
-                        connection.destroy();
-                    } catch {}
-                });
-                console.log(`🔊 Gabung voice channel #${targetVoice.name}`);
-                setTimeout(() => checkVoiceAloneState(guild), 1500);
+                connectToGuildVoice(guild, targetVoice);
             } catch (err) {
                 console.warn(`⚠️ Gagal gabung voice #${targetVoice.name}:`, err.message);
                 notices.push(`gagal masuk voice #${targetVoice.name} nih`);
@@ -887,9 +1087,59 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId) {
         } else if (tipe === "leave_voice") {
             const conn = getVoiceConnection(guild.id);
             clearVoiceAloneTimer(guild.id);
+            stopGuildMusic(guild.id);
             if (conn) {
                 conn.destroy();
                 console.log("👋 Keluar dari voice channel atas permintaan chat");
+            }
+        } else if (tipe === "play_music" && typeof action.query === "string" && action.query.trim()) {
+            let conn = getVoiceConnection(guild.id);
+            if (!conn) {
+                const targetVoice = resolveGuildVoiceChannel(guild, action.channel, requesterUserId);
+                if (!targetVoice) {
+                    notices.push("masuk voice channel dulu ya atau sebutin nama voice channelnya biar bisa kuputerin");
+                    continue;
+                }
+                if (!targetVoice.joinable) {
+                    notices.push(`gak punya izin masuk ke voice #${targetVoice.name} nih`);
+                    continue;
+                }
+                conn = connectToGuildVoice(guild, targetVoice);
+            }
+
+            try {
+                const track = await searchYoutubeTrack(action.query);
+                const state = getOrCreateMusicState(guild);
+                state.textChannel = sourceChannel;
+                conn.subscribe(state.player);
+
+                if (state.current || state.player.state.status !== AudioPlayerStatus.Idle) {
+                    state.queue.push(track);
+                    notices.push(`🎶 Masuk antrean (#${state.queue.length}): **${track.title}**`);
+                } else {
+                    state.queue.push(track);
+                    playNextInQueue(guild);
+                }
+            } catch (err) {
+                console.warn("⚠️ Gagal play lagu:", err.message);
+                notices.push(`gagal muter "${action.query}" nih (${err.message})`);
+            }
+        } else if (tipe === "skip_music") {
+            const state = musicStates.get(guild.id);
+            if (!state || !state.current) {
+                notices.push("lagi gak ada lagu yang diputer nih");
+            } else {
+                const skipped = state.current.title;
+                state.player.stop(true);
+                notices.push(`⏭️ Skip **${skipped}**`);
+            }
+        } else if (tipe === "stop_music") {
+            const state = musicStates.get(guild.id);
+            if (!state || (!state.current && state.queue.length === 0)) {
+                notices.push("lagi gak ada lagu yang diputer kok");
+            } else {
+                stopGuildMusic(guild.id);
+                notices.push("⏹️ Lagu dimatiin & antrean dikosongin");
             }
         }
     }
@@ -1394,9 +1644,9 @@ async function processBufferedMessages(channelId) {
             throw new Error("OPENROUTER_API_KEY tidak ditemukan");
         }
 
-        const voiceActionGuide = `\nKhusus voice channel: jika ada yang menyuruhmu masuk/gabung atau keluar dari voice channel, kamu boleh menyertakan array "aksi" di dalam JSON:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}${buildVoiceServerContext(channel.guild)}`;
+        const voiceActionGuide = `\nKhusus voice & musik: jika ada yang menyuruhmu masuk/keluar voice atau memutar/skip/stop lagu, kamu boleh menyertakan array "aksi" di dalam JSON:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar lagu (YouTube judul/link): {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}`;
 
-        const bossActionGuide = `\nKhusus perintah dari Bos: kamu boleh menyertakan array "aksi" di dalam JSON jika Bos menyuruh salah satu dari hal berikut:\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
+        const bossActionGuide = `\nKhusus perintah dari Bos: kamu boleh menyertakan array "aksi" di dalam JSON jika Bos menyuruh salah satu dari hal berikut:\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, skip, atau stop lagu: {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
 
         let situationNote;
         if (isBossCommand) {
