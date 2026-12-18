@@ -813,18 +813,20 @@ function stopGuildMusic(guildId) {
     } catch { }
 }
 
-function getYtDlpBaseArgs() {
+function getYtDlpBaseArgs(options = {}) {
     const args = ["--js-runtimes", "node", "--remote-components", "ejs:github"];
-    if (fs.existsSync(COOKIES_FILE)) {
+    if (options.androidVr) {
+        args.push("--extractor-args", "youtube:player_client=android_vr");
+    } else if (fs.existsSync(COOKIES_FILE)) {
         args.push("--cookies", COOKIES_FILE);
     }
     return args;
 }
 
-function runYtDlpSearch(target, fallbackLabel) {
+function runYtDlpSearch(target, fallbackLabel, options = {}) {
     return new Promise((resolve, reject) => {
         const proc = spawn("yt-dlp", [
-            ...getYtDlpBaseArgs(),
+            ...getYtDlpBaseArgs(options),
             "-f",
             "bestaudio/best",
             "--no-playlist",
@@ -859,6 +861,7 @@ function runYtDlpSearch(target, fallbackLabel) {
                 resolve({
                     title: entry.title || fallbackLabel,
                     url: entry.webpage_url || entry.url,
+                    androidVr: Boolean(options.androidVr),
                 });
             } catch (err) {
                 reject(new Error(`Gagal membaca info lagu (${err.message})`));
@@ -873,18 +876,29 @@ async function searchYoutubeTrack(query) {
 
     const isUrl = /^https?:\/\//i.test(trimmed);
     if (isUrl) {
-        return runYtDlpSearch(trimmed, trimmed);
+        try {
+            return await runYtDlpSearch(trimmed, trimmed);
+        } catch (urlErr) {
+            return await runYtDlpSearch(trimmed, trimmed, { androidVr: true }).catch(() => {
+                throw urlErr;
+            });
+        }
     }
 
     try {
         return await runYtDlpSearch(`ytsearch1:${trimmed}`, trimmed);
     } catch (ytErr) {
-        console.warn(`⚠️ YouTube gagal (${ytErr.message}), mencoba fallback SoundCloud...`);
+        console.warn(`⚠️ YouTube (cookies/default) gagal (${ytErr.message}), mencoba android_vr...`);
         try {
-            return await runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
-        } catch (scErr) {
-            console.warn(`⚠️ SoundCloud fallback juga gagal (${scErr.message})`);
-            throw ytErr;
+            return await runYtDlpSearch(`ytsearch1:${trimmed}`, trimmed, { androidVr: true });
+        } catch (vrErr) {
+            console.warn(`⚠️ YouTube android_vr gagal (${vrErr.message}), mencoba fallback SoundCloud...`);
+            try {
+                return await runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
+            } catch (scErr) {
+                console.warn(`⚠️ SoundCloud fallback juga gagal (${scErr.message})`);
+                throw ytErr;
+            }
         }
     }
 }
@@ -910,7 +924,7 @@ function playNextInQueue(guild) {
     cleanupMusicProcesses(state);
 
     const ytdlpProc = spawn("yt-dlp", [
-        ...getYtDlpBaseArgs(),
+        ...getYtDlpBaseArgs({ androidVr: track.androidVr }),
         "-f",
         "bestaudio/best",
         "--no-playlist",
@@ -1673,9 +1687,9 @@ async function processBufferedMessages(channelId) {
             throw new Error("OPENROUTER_API_KEY tidak ditemukan");
         }
 
-        const voiceActionGuide = `\nKhusus voice & musik: jika ada yang menyuruhmu masuk/keluar voice atau memutar/skip/stop lagu, kamu boleh menyertakan array "aksi" di dalam JSON:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar lagu (YouTube judul/link): {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}`;
+        const voiceActionGuide = `\nKhusus voice & musik: jika ada yang menyuruhmu atau menyebut judul lagu untuk diputar, atau menyuruh masuk/keluar voice atau skip/stop lagu, WAJIB langsung sertakan aksi di JSON sekarang juga (jangan cuma bilang siap tanpa aksi):\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar lagu (YouTube judul/link): {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}`;
 
-        const bossActionGuide = `\nKhusus perintah dari Bos: kamu boleh menyertakan array "aksi" di dalam JSON jika Bos menyuruh salah satu dari hal berikut:\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, skip, atau stop lagu: {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
+        const bossActionGuide = `\nKhusus perintah dari Bos: jika Bos menyuruh salah satu aksi di bawah (termasuk memutar lagu), WAJIB langsung sertakan di array "aksi" JSON sekarang juga (jangan cuma bilang siap tanpa mengeksekusi aksi):\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, skip, atau stop lagu: {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
 
         let situationNote;
         if (isBossCommand) {
@@ -1738,13 +1752,18 @@ async function processBufferedMessages(channelId) {
 
         const decision = parseAiDecision(aiReplyRaw);
 
+        const hasAction = Array.isArray(decision.aksi) && decision.aksi.length > 0;
+
         // Jalankan aksi voice (boleh diminta anggota biasa saat ngobrol/manggil bot maupun Bos)
-        if ((isDirect || isActiveConvo || isBossEngaged) && Array.isArray(decision.aksi) && decision.aksi.length > 0) {
+        if ((isDirect || isActiveConvo || isBossEngaged) && hasAction) {
             const latestUserId = items[items.length - 1]?.userId || null;
-            const voiceNotices = await executeVoiceActions(channel, decision.aksi, latestUserId);
-            for (const notice of voiceNotices) {
-                await channel.send(notice).catch(() => { });
-            }
+            executeVoiceActions(channel, decision.aksi, latestUserId)
+                .then(async (voiceNotices) => {
+                    for (const notice of voiceNotices) {
+                        await channel.send(notice).catch(() => { });
+                    }
+                })
+                .catch((err) => console.warn("⚠️ executeVoiceActions error:", err.message));
         }
 
         // Jalankan aksi khusus hanya jika datang dari Gambol Asli (Bos)
@@ -1787,8 +1806,8 @@ async function processBufferedMessages(channelId) {
         }
         const timing = getTimingProfile(kecepatan, isDirect || isBossEngaged);
 
-        // Jeda baca/mikir sesuai keputusan kecepatan AI (cepat / sedang / lama)
-        const thinkDelay = randomInt(timing.thinkMin, timing.thinkMax);
+        // Jeda baca/mikir sesuai keputusan kecepatan AI (cepat / sedang / lama), namun langsung eksekusi jika ada aksi perintah
+        const thinkDelay = hasAction ? 200 : randomInt(timing.thinkMin, timing.thinkMax);
         console.log(
             `🧠 [#${channelLabel}] Keputusan: balas (${kecepatan}, ${bubbles.length} bubble${targetReplyMsgId ? `, reply ${replyRef}` : ""}), tunggu ~${Math.round(thinkDelay / 1000)}d`
         );
