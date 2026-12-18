@@ -36,6 +36,7 @@ app.listen(PORT, () => {
 // Konfigurasi cache history chat per channel (disimpan di folder ./cache)
 const CACHE_DIR = path.join(__dirname, "cache");
 const BOT_STATE_FILE = path.join(CACHE_DIR, "bot-state.json");
+const COOKIES_FILE = path.join(__dirname, "cookies.txt");
 const BOSS_STYLE_FILE = path.join(CACHE_DIR, "boss-style.json");
 const BOSS_RULES_FILE = path.join(CACHE_DIR, "boss-rules.json");
 const MEMBER_PROFILES_FILE = path.join(CACHE_DIR, "member-profiles.json");
@@ -812,15 +813,14 @@ function stopGuildMusic(guildId) {
     } catch {}
 }
 
-function searchYoutubeTrack(query) {
+function getYtDlpCookieArgs() {
+    return fs.existsSync(COOKIES_FILE) ? ["--cookies", COOKIES_FILE] : [];
+}
+
+function runYtDlpSearch(target, fallbackLabel) {
     return new Promise((resolve, reject) => {
-        const trimmed = String(query || "").trim();
-        if (!trimmed) return reject(new Error("Judul atau link lagu kosong"));
-
-        const isUrl = /^https?:\/\//i.test(trimmed);
-        const target = isUrl ? trimmed : `ytsearch1:${trimmed}`;
-
         const proc = spawn("yt-dlp", [
+            ...getYtDlpCookieArgs(),
             "--no-playlist",
             "--dump-single-json",
             "--no-warnings",
@@ -851,7 +851,7 @@ function searchYoutubeTrack(query) {
                     return reject(new Error("Lagu tidak ditemukan"));
                 }
                 resolve({
-                    title: entry.title || trimmed,
+                    title: entry.title || fallbackLabel,
                     url: entry.webpage_url || entry.url,
                 });
             } catch (err) {
@@ -859,6 +859,27 @@ function searchYoutubeTrack(query) {
             }
         });
     });
+}
+
+async function searchYoutubeTrack(query) {
+    const trimmed = String(query || "").trim();
+    if (!trimmed) throw new Error("Judul atau link lagu kosong");
+
+    const isUrl = /^https?:\/\//i.test(trimmed);
+    if (isUrl) {
+        return runYtDlpSearch(trimmed, trimmed);
+    }
+
+    try {
+        return await runYtDlpSearch(`ytsearch1:${trimmed}`, trimmed);
+    } catch (ytErr) {
+        console.warn(`⚠️ YouTube gagal (${ytErr.message}), mencoba fallback SoundCloud...`);
+        try {
+            return await runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
+        } catch {
+            throw ytErr;
+        }
+    }
 }
 
 function playNextInQueue(guild) {
@@ -882,6 +903,7 @@ function playNextInQueue(guild) {
     cleanupMusicProcesses(state);
 
     const ytdlpProc = spawn("yt-dlp", [
+        ...getYtDlpCookieArgs(),
         "-f",
         "bestaudio/best",
         "--no-playlist",

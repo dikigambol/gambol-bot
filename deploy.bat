@@ -26,6 +26,10 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+if exist "cookies.txt" (
+    echo Mengupload cookies.txt ke VPS...
+    scp -P %SSH_PORT% cookies.txt %SSH_HOST%:%REMOTE_DIR%/
+)
 
 echo.
 echo [3/3] Cek/install Node.js, install dependencies, dan jalankan bot dengan systemd...
