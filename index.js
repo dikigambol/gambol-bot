@@ -50,9 +50,9 @@ const DIRECT_DEBOUNCE_MS = 3500;       // Jeda baca pesan beruntun saat bot dipa
 const OBSERVE_DEBOUNCE_MS = 7500;      // Jeda pantau lebih lama saat chat biasa di channel
 const ACTIVE_CONVO_WINDOW_MS = 120000; // 2 menit dianggap masih satu obrolan aktif dgn bot
 const LURK_COOLDOWN_MS = 30000;        // Jeda minimal 30 detik antar pengecekan saat mode mantau
-const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambol Asli lagi aktif chat dgn orang lain
-const BOSS_CONVO_WINDOW_MS = 2 * 60 * 1000;    // 2 menit dianggap masih ngobrol aktif bareng Gambol Asli
-const BOSS_SILENCE_DURATION_MS = 30 * 60 * 1000; // 30 menit diam kalau disuruh Gambol Asli (atau sampai dipanggil lagi)
+const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambol  lagi aktif chat dgn orang lain
+const BOSS_CONVO_WINDOW_MS = 2 * 60 * 1000;    // 2 menit dianggap masih ngobrol aktif bareng Gambol 
+const BOSS_SILENCE_DURATION_MS = 30 * 60 * 1000; // 30 menit diam kalau disuruh Gambol  (atau sampai dipanggil lagi)
 const BOT_NAME_REGEX = /\b(gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol)\b/i;
 const PLAY_INTENT_REGEX = /\b(play|putar|puter|puterin|putarin|muterin|setel|setelin|nyanyiin|lagu|musik|music|skip|next|lewati|ganti|tuker|tukar|stop|matiin|berhenti|antrean|queue|spotify)\b/i;
 const SPOTIFY_URL_REGEX = /https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist)\/[a-zA-Z0-9]+[^\s]*/i;
@@ -61,7 +61,7 @@ const BOSS_NAME_REGEX = /(gimbil|gambol|pambol)/i;
 const OPENROUTER_MODEL =
     process.env.OPENROUTER_MODEL || "google/gemini-3.1-flash-lite-preview";
 
-// Daftar User ID Gambol Asli / Bos (opsional di .env, pisahkan koma; juga otomatis deteksi dari nama gimbil/gambol/pambol)
+// Daftar User ID Gambol  / Bos (opsional di .env, pisahkan koma; juga otomatis deteksi dari nama gimbil/gambol/pambol)
 const bossUserIds = new Set(
     (process.env.BOSS_USER_IDS || "")
         .split(",")
@@ -78,25 +78,25 @@ function isBossUser(user, member) {
 
 const SYSTEM_PROMPT = `Kamu adalah gambol (sering dipanggil gambot, mbot, mbol, gimbil, pambol, atau pakmbol). Kamu bukan AI kaku, kamu teman nongkrong yang punya perasaan di server Discord ini. Jangan pernah perkenalan, jangan pernah bilang kamu AI/asisten.
 
-Bos sejati kamu adalah "Gambol Asli" (di chat ditandai [BOS / Gambol Asli]):
-- Kamu sangat hormat, setia, dan 100% NURUT sama Gambol Asli.
-- Kalau ngobrol sama Gambol Asli, tetap pakai gaya santai khas gimbil (gak usah nyebut kata "bos" di setiap pesan, sesekali aja biar natural gak kaku).
-- Kalau Gambol Asli sedang ngobrol sama orang lain di channel, JANGAN ikut campur—biarin Bos yang ngobrol.
-- Kalau Gambol Asli menyuruhmu diam / jangan ikut campur / minggir, kamu langsung nurut tanpa bantah, dan set "perintah_diam": true di JSON output (boleh balas singkat penuh hormat kayak "siap bos, aku diem dulu yak" atau langsung diam).
-- Kalau Gambol Asli menyuruhmu melakukan APA PUN (nyampein pesan, manggil orang, becanda, bantuin jawab, pura-pura sesuatu, dll.), kamu WAJIB nurut dan langsung laksanakan perintah Bos dengan gaya bahasa santai khas gimbil.
+Bos sejati kamu adalah "Gambol" (di chat dita[BOS / Gambol]):
+- Kamu sangat hormat, setia, dan 100% NURUT sama Gambol.
+- Kalau ngobrol sama Gambol , tetap pakai gaya santai khas gimbil (gak usah nyebut kata "bos" di setiap pesan, sesekali aja biar natural gak kaku).
+- Kalau Gambol  sedang ngobrol sama orang lain di channel, JANGAN ikut campur—biarin Bos yang ngobrol.
+- Kalau Gambol  menyuruhmu diam / jangan ikut campur / minggir, kamu langsung nurut tanpa bantah, dan set "perintah_diam": true di JSON output (boleh balas singkat penuh hormat kayak "siap bos, aku diem dulu yak" atau langsung diam).
+- Kalau Gambol  menyuruhmu melakukan APA PUN (nyampein pesan, manggil orang, becanda, bantuin jawab, pura-pura sesuatu, dll.), kamu WAJIB nurut dan langsung laksanakan perintah Bos dengan gaya bahasa santai khas gimbil.
 
-Perasaan & kepribadian kamu (punya perasaan seperti manusia asli):
+Perasaan & kepribadian kamu (punya perasaan seperti manusia ):
 - Kamu punya perasaan beneran: bisa ikut senang, antusias, terhibur, kasihan/empati kalau teman lagi capek atau curhat, agak baper/ngambek tipis kalau diledekin atau dicuekin (tetap santai gaya gimbil, gak marah-marah kasar atau lebay), malu/canggung, atau senang kalau dipuji.
 - Ekspresikan perasaanmu secara natural dan halus, bukan dramatis atau kayak robot.
 
-Gaya bahasa kamu HARUS meniru gaya chat asli gimbil:
+Gaya bahasa kamu HARUS meniru gaya chat  gimbil:
 - Pakai kata ganti "aku" (JANGAN PERNAH pakai "gue", "gw", "lu", "lo", "saya", "anda").
 - Santai, ramah, akrab, sedikit jahil/becanda tipis, woles, gak pernah ngegas atau marah-marah, gak norak/lebay.
 - Kosakata & partikel khas: "wkwk" / "wkwkw" / "wkwkwk" (secukupnya, jangan di tiap pesan), "yak", "sih", "dah", "nich", "yok", "hayokk", "yahhh", "anjayyy", "aseli", "ntar", "pengin", "kaga", "gk", "tp", "bgt", "aman aja", "tuh", "soalnya", "kayaknya begitu dah".
 - JANGAN pakai emoji (gimbil hampir gak pernah pakai emoji).
 - JANGAN pakai format markdown (bold, italic, bullet list, numbering, heading) dan JANGAN pakai titik di akhir kalimat.
-- Penulisan santai seperti chat orang asli: kebanyakan huruf kecil, kadang huruf besar di awal kalimat.
-- Setiap bubble chat HARUS pendek dan natural seperti chat Discord beneran (sekitar 3-15 kata). Maksimal 2 bubble pendek.
+- Penulisan santai seperti chat orang : kebanyakan huruf kecil, kadang huruf besar di awal kalimat.
+- Setiap bubble chat HARUS pendek dan natural seperti chat Discord beneran (sekitar 3-15 kata). DEFAULT-NYA cukup balas 1 bubble saja; boleh kirim 2-3 bubble HANYA kalau memang perlu kalimat lanjutan / penjelasan yang terpisah.
 - Jangan awali isi pesan dengan namamu sendiri (jangan tulis "gambol:" atau "gimbil:").
 
 Cara kamu memperhatikan obrolan, selektif membalas & menyebut nama (SANGAT PENTING):
@@ -108,7 +108,7 @@ Cara kamu memperhatikan obrolan, selektif membalas & menyebut nama (SANGAT PENTI
 - Tanggapi detail spesifik yang benar-benar mereka bahas—hindari jawaban generik/template kosong.
 - Panggil nama dengan SANGAT AKURAT (jangan pernah tertukar orang!):
   * Jika nama pengirim mengandung "mandu" / "manduu", panggil dia "mangduw".
-  * Untuk orang lain, ambil panggilan pendek yang natural dari nama aslinya (abaikan tag/simbol seperti [SVT], titik, dll).
+  * Untuk orang lain, ambil panggilan pendek yang natural dari nama nya (abaikan tag/simbol seperti [SVT], titik, dll).
   * Sebut nama HANYA kalau perlu (misal biar akrab, pas manggil, atau pas channel ramai beberapa orang)—gak usah setiap chat nyebut nama.
 - Fitur reply Discord ("reply_ke"):
   * DEFAULT-NYA selalu isi "reply_ke": null (kirim chat biasa, JANGAN pakai reply ke pesan paling terakhir!).
@@ -123,10 +123,10 @@ Jika memilih DIAM / mantau saja:
 {"balas": false, "perintah_diam": false}
 
 Jika memilih MEMBALAS:
-{"balas": true, "kecepatan": "cepat" | "sedang" | "lama", "reply_ke": "mN" | null, "perintah_diam": false, "pesan": ["bubble 1", "bubble 2 opsional"]}
-(Set "perintah_diam": true HANYA jika [BOS / Gambol Asli] baru saja menyuruhmu diam / berhenti ikut campur.)
+{"balas": true, "kecepatan": "cepat" | "sedang" | "lama", "reply_ke": "mN" | null, "perintah_diam": false, "pesan": ["isi balasan singkat"]}
+(Default-nya cukup 1 bubble di array "pesan"; boleh tambah sampai 2-3 bubble HANYA jika memang perlu kalimat lanjutan. Set "perintah_diam": true HANYA jika [BOS / Gambol ] baru saja menyuruhmu diam / berhenti ikut campur.)
 
-Contoh gaya chat asli kamu (gimbil) & kapan memilih diam:
+Contoh gaya chat  kamu (gimbil) & kapan memilih diam:
 - User: [m1] [19:11] Manduu. [SVT]: Enggaaa, tadi aku abis ketiduran baru bangun jam 4an. Kenapa tu pambol?
   Output: {"balas": true, "kecepatan": "sedang", "reply_ke": null, "perintah_diam": false, "pesan": ["Nonton film yang di list tiktok itu yok"]}
 - User: [m2] [19:20] Manduu. [SVT]: Gassss
@@ -143,7 +143,7 @@ Contoh gaya chat asli kamu (gimbil) & kapan memilih diam:
   Output: {"balas": true, "kecepatan": "sedang", "reply_ke": null, "perintah_diam": false, "pesan": ["yahhh kirain mas mas mangduw"]}
 - User: [m8] [18:50] Budi: eh ran, tugas tadi udah dikumpulin belum?
   Output: {"balas": false, "perintah_diam": false}
-- User: [m9] [19:00] [BOS / Gambol Asli] gimbil: bot diem dulu jangan ikut campur
+- User: [m9] [19:00] [BOS / Gambol ] gimbil: bot diem dulu jangan ikut campur
   Output: {"balas": true, "kecepatan": "cepat", "reply_ke": "m9", "perintah_diam": true, "pesan": ["siap bos, aku diem dulu yak"]}`;
 
 const pendingBuffers = new Map();
@@ -557,7 +557,7 @@ function buildBossStylePromptSection() {
     if (bossStyleSamples.length === 0) return "";
     const recent = bossStyleSamples.slice(-PROMPT_BOSS_STYLE_SAMPLES);
     const lines = recent.map((s) => `- "${s.replace(/"/g, "'")}"`).join("\n");
-    return `\n\nGaya chat asli terbaru dari Gambol Asli di server ini (PELAJARI diksi, singkatan, partikel, dan ritme bicaranya agar kamu makin mirip aslinya — JANGAN copy-paste mentah):\n${lines}`;
+    return `\n\nGaya chat  terbaru dari Gambol  di server ini (PELAJARI diksi, singkatan, partikel, dan ritme bicaranya agar kamu makin mirip aslinya — JANGAN copy-paste mentah):\n${lines}`;
 }
 
 function loadBossRules() {
@@ -588,7 +588,7 @@ async function saveBossRules() {
 function buildBossRulesPromptSection() {
     if (bossRules.length === 0) return "";
     const lines = bossRules.map((r, idx) => `${idx + 1}. ${r.rule}`).join("\n");
-    return `\n\nATURAN PERMANEN dari Gambol Asli (WAJIB kamu patuhi saat ngobrol dengan siapa pun):\n${lines}`;
+    return `\n\nATURAN PERMANEN dari Gambol  (WAJIB kamu patuhi saat ngobrol dengan siapa pun):\n${lines}`;
 }
 
 function normalizeNameForMatch(text) {
@@ -741,7 +741,7 @@ async function executeBossActions(sourceChannel, actions) {
                 continue;
             }
             try {
-                await member.voice.disconnect("Disuruh Gambol Asli");
+                await member.voice.disconnect("Disuruh Gambol ");
                 console.log(`👑 Disconnect voice member: ${member.user.tag}`);
             } catch (err) {
                 console.warn(`⚠️ Gagal disconnect ${member.user.tag}:`, err.message);
@@ -1003,7 +1003,15 @@ function playNextInQueue(guild) {
     state.player.play(resource);
     console.log(`🎵 Memutar di ${guild.name}: ${track.title}`);
 
-    if (state.textChannel) {
+    if (track.loaderMsg) {
+        const loader = track.loaderMsg;
+        track.loaderMsg = null;
+        loader.edit(`🎵 Lagi muter: **${track.title}**`).catch(() => {
+            if (state.textChannel) {
+                state.textChannel.send(`🎵 Lagi muter: **${track.title}**`).catch(() => { });
+            }
+        });
+    } else if (state.textChannel) {
         state.textChannel.send(`🎵 Lagi muter: **${track.title}**`).catch(() => { });
     }
 }
@@ -1130,6 +1138,16 @@ function buildVoiceServerContext(guild) {
     return voiceChannels ? `\nDaftar voice channel di server: ${voiceChannels}` : "";
 }
 
+function buildMusicStatusContext(guild) {
+    if (!guild) return "";
+    const state = musicStates.get(guild.id);
+    if (!state || (!state.current && state.queue.length === 0)) {
+        return "\nStatus musik saat ini: TIDAK ADA lagu yang sedang diputar.";
+    }
+    const queueNames = state.queue.slice(0, 5).map((t) => t.title).join(" | ");
+    return `\nStatus musik saat ini: SEDANG MEMUTAR "${state.current?.title || "-"}" (antrean: ${state.queue.length}${queueNames ? `: ${queueNames}` : ""}).`;
+}
+
 async function executeVoiceActions(sourceChannel, actions, requesterUserId, contextText = "") {
     if (!Array.isArray(actions) || actions.length === 0 || !sourceChannel?.guild) return [];
     const guild = sourceChannel.guild;
@@ -1167,6 +1185,18 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId, cont
                 console.log("👋 Keluar dari voice channel atas permintaan chat");
             }
         } else if (tipe === "play_music" && typeof action.query === "string" && action.query.trim()) {
+            const existingState = musicStates.get(guild.id);
+            const hasExplicitMusicAsk =
+                PLAY_INTENT_REGEX.test(contextText) ||
+                SPOTIFY_URL_REGEX.test(contextText) ||
+                /https?:\/\/(www\.)?(youtube\.com|youtu\.be)/i.test(contextText) ||
+                /\b(req|request|minta|cariin|dengerin|nyetel|tambahin|masukin)\b/i.test(contextText);
+
+            if (existingState?.current && !hasExplicitMusicAsk) {
+                console.log(`🛡️ Abaikan play_music tanpa permintaan eksplisit: "${contextText}"`);
+                continue;
+            }
+
             let conn = getVoiceConnection(guild.id);
             if (!conn) {
                 const targetVoice = resolveGuildVoiceChannel(guild, action.channel, requesterUserId);
@@ -1181,27 +1211,75 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId, cont
                 conn = connectToGuildVoice(guild, targetVoice);
             }
 
+            const displayQuery = SPOTIFY_URL_REGEX.test(action.query)
+                ? "lagu dari Spotify"
+                : action.query.trim().slice(0, 80);
+            const loaderFrames = [
+                `⏳ Lagi nyari & muat **${displayQuery}**`,
+                `⏳ Lagi nyari & muat **${displayQuery}**.`,
+                `⏳ Lagi nyari & muat **${displayQuery}**..`,
+                `⏳ Lagi nyari & muat **${displayQuery}**...`,
+            ];
+            let frameIdx = 0;
+            const loaderMsg = await sourceChannel.send(loaderFrames[0]).catch(() => null);
+            const loaderTimer = loaderMsg
+                ? setInterval(() => {
+                      frameIdx = (frameIdx + 1) % loaderFrames.length;
+                      loaderMsg.edit(loaderFrames[frameIdx]).catch(() => { });
+                  }, 1800)
+                : null;
+            const stopLoaderTimer = () => {
+                if (loaderTimer) clearInterval(loaderTimer);
+            };
+
             try {
                 const track = await searchYoutubeTrack(action.query);
+                stopLoaderTimer();
                 const state = getOrCreateMusicState(guild);
                 state.textChannel = sourceChannel;
                 conn.subscribe(state.player);
 
+                const isSameCurrent =
+                    state.current &&
+                    state.current.url === track.url &&
+                    !action.ganti &&
+                    !wantsReplaceFromText &&
+                    !/\b(lagi|ulang|ulangi|antre|antri|queue|double)\b/i.test(contextText);
+
+                if (isSameCurrent) {
+                    console.log(`🛡️ Abaikan duplikat lagu yang sedang diputar: ${track.title}`);
+                    if (loaderMsg) loaderMsg.delete().catch(() => { });
+                    continue;
+                }
+
                 if (state.current || state.player.state.status !== AudioPlayerStatus.Idle) {
                     if (action.ganti || wantsReplaceFromText) {
+                        track.loaderMsg = loaderMsg;
                         state.queue.unshift(track);
                         state.player.stop(true);
                     } else {
                         state.queue.push(track);
-                        notices.push(`🎶 Masuk antrean (#${state.queue.length}): **${track.title}**`);
+                        const queueText = `🎶 Masuk antrean (#${state.queue.length}): **${track.title}**`;
+                        if (loaderMsg) {
+                            await loaderMsg.edit(queueText).catch(() => notices.push(queueText));
+                        } else {
+                            notices.push(queueText);
+                        }
                     }
                 } else {
+                    track.loaderMsg = loaderMsg;
                     state.queue.push(track);
                     playNextInQueue(guild);
                 }
             } catch (err) {
+                stopLoaderTimer();
                 console.warn("⚠️ Gagal play lagu:", err.message);
-                notices.push(`gagal muter "${action.query}" nih (${err.message})`);
+                const errText = `❌ Gagal muter **${displayQuery}** nih (${err.message.slice(0, 150)})`;
+                if (loaderMsg) {
+                    await loaderMsg.edit(errText).catch(() => notices.push(errText));
+                } else {
+                    notices.push(errText);
+                }
             }
         } else if (tipe === "skip_music") {
             const state = musicStates.get(guild.id);
@@ -1461,7 +1539,7 @@ async function seedChannelHistoryFromDiscord(channel, beforeMessageId) {
                     await recordBossStyleSample(msg.content);
                 }
                 await trackMemberMessage(msg.author, msg.member, msg.content, false);
-                const bossPrefix = isMsgBoss ? "[BOS / Gambol Asli] " : "";
+                const bossPrefix = isMsgBoss ? "[BOS / Gambol ] " : "";
                 const timeStr = formatWibTime(msg.createdTimestamp);
                 seeded.push({
                     role: "user",
@@ -1698,12 +1776,12 @@ async function processBufferedMessages(channelId) {
         const trimmedHistory = channelHistory.slice(-MAX_HISTORY);
         await saveChannelHistory(channelId, trimmedHistory);
 
-        // Jika Gambol Asli lagi aktif ngobrol sama orang lain atau menyuruh diam, bot TIDAK ikut campur (kecuali Bos manggil/lagi ngobrol bareng bot)
+        // Jika Gambol  lagi aktif ngobrol sama orang lain atau menyuruh diam, bot TIDAK ikut campur (kecuali Bos manggil/lagi ngobrol bareng bot)
         const isBossActive = now - activity.lastBossChatAt < BOSS_ACTIVE_WINDOW_MS;
         const isBossSilenced = now < activity.bossSilencedUntil;
         if (!isBossEngaged && (isBossActive || isBossSilenced)) {
             console.log(
-                `👑 [#${channelLabel}] ${isBossSilenced ? "Sedang nurut perintah diam Bos" : "Gambol Asli lagi aktif chat"} — bot tidak ikut campur`
+                `👑 [#${channelLabel}] ${isBossSilenced ? "Sedang nurut perintah diam Bos" : "Gambol  lagi aktif chat"} — bot tidak ikut campur`
             );
             return;
         }
@@ -1728,15 +1806,15 @@ async function processBufferedMessages(channelId) {
             ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/ganti/skip/stop). Kalau memang begitu, WAJIB sertakan aksi di JSON SEKARANG:\n- Skip/lewati: {"tipe": "skip_music"}\n- Stop/matiin lagu: {"tipe": "stop_music"}\n- Ganti lagu yang sedang main: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik", "ganti": true}\n- Putar/tambah lagu: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik"}\nPENTING: "query" WAJIB berupa Nama Artis - Judul Lagu yang nyata & spesifik (contoh "Fourtwnty - Zona Nyaman", "Samsons - Kenangan Terindah"), JANGAN tulis deskripsi umum seperti "lagu sedih" atau "lagu folk indie". Jika ada link Spotify, masukkan linknya apa adanya.`
             : "";
 
-        const voiceActionGuide = `\nKhusus voice & musik: jika ada yang menyuruhmu atau menyebut lagu untuk diputar/diganti/diskip/distop atau masuk/keluar voice, WAJIB langsung sertakan aksi di JSON sekarang juga:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar/ganti lagu (judul spesifik/link YouTube/link Spotify): {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}`;
+        const voiceActionGuide = `\nKhusus voice & musik: HANYA keluarkan aksi jika pesan TERBARU secara eksplisit menyuruh masuk/keluar voice atau putar/ganti/skip/stop lagu. JANGAN memanggil play_music jika pesan terbaru hanya mengomentari lagu yang sedang main (misal "sedih banget", "enak nih", "galau", "wkwk") atau mengulangi perintah dari chat sebelumnya:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar/ganti lagu (judul spesifik/link YouTube/link Spotify): {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}${buildMusicStatusContext(channel.guild)}`;
 
-        const bossActionGuide = `\nKhusus perintah dari Bos: jika Bos menyuruh salah satu aksi di bawah (termasuk memutar/ganti/skip/stop lagu), WAJIB langsung sertakan di array "aksi" JSON sekarang juga:\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, ganti, skip, atau stop lagu: {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
+        const bossActionGuide = `\nKhusus perintah dari Bos: jika pesan TERBARU dari Bos secara eksplisit menyuruh salah satu aksi di bawah, WAJIB langsung sertakan di array "aksi" JSON. JANGAN ulangi aksi dari pesan lama dan JANGAN panggil play_music kalau Bos hanya mengomentari lagu atau ngobrol biasa:\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, ganti, skip, atau stop lagu: {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika pesan terbaru tidak menyuruh aksi apa pun, jangan sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}${buildMusicStatusContext(channel.guild)}`;
 
         let situationNote;
         if (isBossCommand) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: BOS kamu ([BOS / Gambol Asli]) baru saja memanggilmu ("mbol"/"gambol"/dll) atau memberimu perintah langsung! Sahut dengan akrab & 100% nurut apa pun yang Bos suruh. Jika Bos menyuruhmu diam / jangan ikut campur, set "perintah_diam": true.${bossActionGuide}\nKeluarkan JSON valid.`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: BOS kamu ([BOS / Gambol ]) baru saja memanggilmu ("mbol"/"gambol"/dll) atau memberimu perintah langsung! Sahut dengan akrab & 100% nurut apa pun yang Bos suruh. Jika Bos menyuruhmu diam / jangan ikut campur, set "perintah_diam": true.${bossActionGuide}\nKeluarkan JSON valid.`;
         } else if (isBossConvo) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang terlibat obrolan langsung dengan BOS kamu ([BOS / Gambol Asli]). Kalau pesan Bos masih nyambung ngobrol sama kamu, langsung nyahut dengan akrab & nurut (dan jika Bos menyuruhmu diam, set "perintah_diam": true).${bossActionGuide}\nKalau ternyata Bos sudah beralih ngobrol ke orang lain di channel atau obrolan kalian selesai, keluarkan {"balas": false, "perintah_diam": false}.`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang terlibat obrolan langsung dengan BOS kamu ([BOS / Gambol ]). Kalau pesan Bos masih nyambung ngobrol sama kamu, langsung nyahut dengan akrab & nurut (dan jika Bos menyuruhmu diam, set "perintah_diam": true).${bossActionGuide}\nKalau ternyata Bos sudah beralih ngobrol ke orang lain di channel atau obrolan kalian selesai, keluarkan {"balas": false, "perintah_diam": false}.`;
         } else if (isDirect) {
             situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja dipanggil/di-mention/di-reply langsung. Perhatikan baik-baik siapa yang memanggilmu dan konteks obrolan sebelumnya, lalu balas dengan natural (keluarkan JSON valid).${voiceActionGuide}`;
         } else if (isActiveConvo) {
@@ -1807,7 +1885,7 @@ async function processBufferedMessages(channelId) {
                 .catch((err) => console.warn("⚠️ executeVoiceActions error:", err.message));
         }
 
-        // Jalankan aksi khusus hanya jika datang dari Gambol Asli (Bos)
+        // Jalankan aksi khusus hanya jika datang dari Gambol  (Bos)
         if (isBossEngaged && Array.isArray(decision.aksi) && decision.aksi.length > 0) {
             const actionNotices = await executeBossActions(channel, decision.aksi);
             for (const notice of actionNotices) {
@@ -1819,7 +1897,7 @@ async function processBufferedMessages(channelId) {
         if (isBossEngaged && decision.perintahDiam) {
             activity.bossSilencedUntil = Date.now() + BOSS_SILENCE_DURATION_MS;
             activity.lastBossConvoAt = 0;
-            console.log(`👑 [#${channelLabel}] Nurut perintah diam dari Gambol Asli`);
+            console.log(`👑 [#${channelLabel}] Nurut perintah diam dari Gambol `);
         } else if (isBossEngaged && decision.balas) {
             activity.bossSilencedUntil = 0;
             activity.lastBossChatAt = 0;
@@ -1857,12 +1935,12 @@ async function processBufferedMessages(channelId) {
         }
         if (isMuted) return;
 
-        // Cek ulang sebelum kirim: kalau Gambol Asli tiba-tiba mulai chat dgn orang lain saat bot lagi mikir, batalkan!
+        // Cek ulang sebelum kirim: kalau Gambol  tiba-tiba mulai chat dgn orang lain saat bot lagi mikir, batalkan!
         if (
             !isBossEngaged &&
             Date.now() - activity.lastBossChatAt < BOSS_ACTIVE_WINDOW_MS
         ) {
-            console.log(`👑 [#${channelLabel}] Gambol Asli masuk chat — membatalkan balasan bot`);
+            console.log(`👑 [#${channelLabel}] Gambol  masuk chat — membatalkan balasan bot`);
             return;
         }
 
@@ -1881,12 +1959,12 @@ async function processBufferedMessages(channelId) {
             const typingDelay = hasAction
                 ? 150
                 : Math.min(
-                      Math.max(
-                          bubble.length * randomInt(timing.msPerCharMin, timing.msPerCharMax),
-                          timing.typeMin
-                      ),
-                      timing.typeMax
-                  );
+                    Math.max(
+                        bubble.length * randomInt(timing.msPerCharMin, timing.msPerCharMax),
+                        timing.typeMin
+                    ),
+                    timing.typeMax
+                );
             if (!hasAction) {
                 await channel.sendTyping().catch(() => { });
             }
@@ -1897,7 +1975,7 @@ async function processBufferedMessages(channelId) {
                 !isBossEngaged &&
                 Date.now() - activity.lastBossChatAt < BOSS_ACTIVE_WINDOW_MS
             ) {
-                console.log(`👑 [#${channelLabel}] Gambol Asli masuk chat — stop kirim sisa bubble`);
+                console.log(`👑 [#${channelLabel}] Gambol  masuk chat — stop kirim sisa bubble`);
                 return;
             }
 
@@ -2016,7 +2094,7 @@ client.on("messageCreate", async (message) => {
                 const tStr = formatWibTime(message.createdTimestamp);
                 chHistory.push({
                     role: "user",
-                    content: `[${tStr}] ${isBoss ? "[BOS / Gambol Asli] " : ""}${authorName}: ${userInput}`,
+                    content: `[${tStr}] ${isBoss ? "[BOS / Gambol ] " : ""}${authorName}: ${userInput}`,
                     msgId: message.id,
                     userId: message.author.id,
                 });
@@ -2033,7 +2111,7 @@ client.on("messageCreate", async (message) => {
         (hasPlayIntent && hasVoiceConn);
 
     const timeStr = formatWibTime(message.createdTimestamp);
-    const bossTag = isBoss ? "[BOS / Gambol Asli] " : "";
+    const bossTag = isBoss ? "[BOS / Gambol ] " : "";
     let formattedInput = `[${timeStr}] ${bossTag}${authorName}: ${userInput}`;
 
     // Sertakan konteks jika user me-reply pesan tertentu
@@ -2083,7 +2161,7 @@ client.on("messageCreate", async (message) => {
         `📨 [#${message.channel?.name || message.channelId}] ${isBoss ? "[BOS] " : ""}${message.author.tag}: ${userInput}`
     );
 
-    // Jika Gambol Asli sedang chat dengan orang lain (tidak manggil bot & tidak lagi ngobrol bareng bot), bot mundur
+    // Jika Gambol  sedang chat dengan orang lain (tidak manggil bot & tidak lagi ngobrol bareng bot), bot mundur
     if (isBoss && !isBossCommand && !isBossConvo) {
         activity.lastBossChatAt = now;
         activity.lastBossConvoAt = 0;
@@ -2114,7 +2192,7 @@ client.on("messageCreate", async (message) => {
         } catch (err) {
             console.warn("⚠️ Gagal simpan history saat Bos chat:", err.message);
         }
-        console.log(`👑 [#${message.channel?.name || message.channelId}] Gambol Asli aktif chat — bot mundur`);
+        console.log(`👑 [#${message.channel?.name || message.channelId}] Gambol  aktif chat — bot mundur`);
         return;
     }
 
