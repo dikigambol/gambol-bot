@@ -138,7 +138,7 @@ Jika memilih DIAM / mantau saja:
 
 Jika memilih MEMBALAS:
 {"balas": true, "kecepatan": "cepat" | "sedang" | "lama", "reply_ke": "mN" | null, "perintah_diam": false, "pesan": ["isi balasan singkat"]}
-(Default-nya cukup 1 bubble di array "pesan"; boleh tambah sampai 2-3 bubble HANYA jika memang perlu kalimat lanjutan. Set "perintah_diam": true HANYA jika [BOS / Gambol ] baru saja menyuruhmu diam / berhenti ikut campur.)
+(Tambahkan "aksi": [...] jika menjalankan perintah voice/musik/Bos. Default-nya cukup 1 bubble di array "pesan"; boleh tambah sampai 2-3 bubble HANYA jika memang perlu kalimat lanjutan. Set "perintah_diam": true HANYA jika [BOS / Gambol ] baru saja menyuruhmu diam / berhenti ikut campur.)
 
 Contoh gaya chat  kamu (gimbil) & kapan memilih diam:
 - User: [m1] [19:11] Manduu. [SVT]: Enggaaa, tadi aku abis ketiduran baru bangun jam 4an. Kenapa tu pambol?
@@ -2017,10 +2017,12 @@ async function processBufferedMessages(channelId) {
         }
 
         const latestItemText = String(items[items.length - 1]?.content || "");
-        const playIntentNote =
-            PLAY_INTENT_REGEX.test(latestItemText) || SPOTIFY_URL_REGEX.test(latestItemText)
-                ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/ganti/skip/stop/antrean). Kalau memang begitu, WAJIB sertakan aksi di JSON SEKARANG:\n- Skip/lewati: {"tipe": "skip_music"}\n- Stop/matiin lagu: {"tipe": "stop_music"}\n- Ganti lagu yang sedang main: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik atau link", "ganti": true}\n- Putar/tambah ke antrean (lagu atau playlist/album Spotify): {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik atau link"}\nPENTING: "query" WAJIB berupa Nama Artis - Judul Lagu yang nyata & spesifik, atau link Spotify (track/playlist/album) apa adanya.`
-                : "";
+        const latestRawText = String(items[items.length - 1]?.rawText || latestItemText);
+        const hasMusicKeyword =
+            PLAY_INTENT_REGEX.test(latestRawText) || SPOTIFY_URL_REGEX.test(latestRawText);
+        const playIntentNote = hasMusicKeyword
+            ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/ganti/skip/stop/antrean). Kalau memang begitu, WAJIB sertakan field "aksi" di JSON output SEKARANG (jangan cuma balas teks doang tanpa "aksi"!):\n- Skip/lewati: "aksi": [{"tipe": "skip_music"}]\n- Stop/matiin lagu: "aksi": [{"tipe": "stop_music"}]\n- Ganti lagu yang sedang main: "aksi": [{"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik atau link", "ganti": true}]\n- Putar/tambah ke antrean: "aksi": [{"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik atau link"}]\nContoh output lengkap saat disuruh play lagu:\n{"balas": true, "kecepatan": "cepat", "reply_ke": null, "perintah_diam": false, "aksi": [{"tipe": "play_music", "query": "Samsons - Di Ujung Jalan"}], "pesan": ["bentar yak tak puterin"]}\nPENTING: "query" WAJIB berupa Nama Artis - Judul Lagu yang nyata & spesifik (kalau disuruh "yang tadi", ambil judulnya dari chat/ingatan sebelumnya), atau link Spotify (track/playlist/album) apa adanya.`
+            : "";
 
         const voiceActionGuide = `\nKhusus voice & musik: HANYA keluarkan aksi jika pesan TERBARU secara eksplisit menyuruh masuk/keluar voice atau putar/ganti/skip/stop lagu. JANGAN memanggil play_music jika pesan terbaru hanya mengomentari lagu yang sedang main (misal "sedih banget", "enak nih", "galau", "wkwk") atau mengulangi perintah dari chat sebelumnya:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar/ganti lagu (judul spesifik/link YouTube/link Spotify): {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}${buildMusicStatusContext(channel.guild)}`;
 
@@ -2087,12 +2089,48 @@ async function processBufferedMessages(channelId) {
 
         const decision = parseAiDecision(aiReplyRaw);
 
+        // Fallback deterministik jika user jelas-jelas memberi perintah play/link Spotify namun AI lupa menyertakan "aksi"
+        if (
+            (isDirect || isActiveConvo || isBossEngaged) &&
+            (!Array.isArray(decision.aksi) || decision.aksi.length === 0) &&
+            hasMusicKeyword &&
+            !/\b(jangan|gak usah|ga usah|gausah|gk usah|bukan|gak jadi|ga jadi|gajadi)\b/i.test(latestRawText)
+        ) {
+            const rawBody = latestRawText.trim();
+            const spotifyHit = rawBody.match(SPOTIFY_URL_REGEX);
+            const wantsGanti = /\b(ganti|tuker|tukar)\b/i.test(rawBody);
+
+            if (spotifyHit) {
+                decision.aksi = [{ tipe: "play_music", query: spotifyHit[0], ganti: wantsGanti }];
+                console.log(`⚡ [#${channelLabel}] Fallback play Spotify dari pesan: ${spotifyHit[0]}`);
+            } else {
+                const cmdMatch = rawBody.match(
+                    /\b(?:play|playkan|putar|putarkan|puter|puterin|putarin|setel|setelin)\s+(.+)/i
+                );
+                if (cmdMatch?.[1]) {
+                    const cleanedQuery = cmdMatch[1]
+                        .replace(/\b(lagu|musik|music|dong|deh|nih|ya|yak|aja|coba|plis|please|tolong|buruan|cepet|sekarang)\b/gi, " ")
+                        .replace(/\b(gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol)\b/gi, " ")
+                        .replace(/\s+/g, " ")
+                        .trim();
+                    const isVagueOnly = /^(itu|ini|tadi|yang tadi|lagi|apa|ya)$/i.test(cleanedQuery);
+                    if (cleanedQuery.length >= 3 && !isVagueOnly) {
+                        decision.aksi = [{ tipe: "play_music", query: cleanedQuery, ganti: wantsGanti }];
+                        console.log(`⚡ [#${channelLabel}] Fallback play lagu dari perintah langsung: "${cleanedQuery}"`);
+                    }
+                }
+            }
+        }
+
         const hasAction = Array.isArray(decision.aksi) && decision.aksi.length > 0;
+        if (hasMusicKeyword && !hasAction) {
+            console.log(`ℹ️ [#${channelLabel}] Pesan musik tanpa aksi dari AI. Raw: ${aiReplyRaw.slice(0, 220)}`);
+        }
 
         // Jalankan aksi voice (boleh diminta anggota biasa saat ngobrol/manggil bot maupun Bos)
         if ((isDirect || isActiveConvo || isBossEngaged) && hasAction) {
             const latestUserId = items[items.length - 1]?.userId || null;
-            executeVoiceActions(channel, decision.aksi, latestUserId, latestItemText)
+            executeVoiceActions(channel, decision.aksi, latestUserId, latestRawText)
                 .then(async (voiceNotices) => {
                     for (const notice of voiceNotices) {
                         await channel.send(notice).catch(() => { });
@@ -2419,6 +2457,7 @@ client.on("messageCreate", async (message) => {
         GIF_LINK_REGEX.test(message.content || "") && imageUrls.length === 0;
     const bufferedItem = {
         content: formattedInput,
+        rawText: userInput,
         msgId: message.id,
         userId: message.author.id,
         imageUrls,
