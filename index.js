@@ -813,14 +813,20 @@ function stopGuildMusic(guildId) {
     } catch {}
 }
 
-function getYtDlpCookieArgs() {
-    return fs.existsSync(COOKIES_FILE) ? ["--cookies", COOKIES_FILE] : [];
+function getYtDlpBaseArgs() {
+    const args = ["--js-runtimes", "node"];
+    if (fs.existsSync(COOKIES_FILE)) {
+        args.push("--cookies", COOKIES_FILE);
+    }
+    return args;
 }
 
 function runYtDlpSearch(target, fallbackLabel) {
     return new Promise((resolve, reject) => {
         const proc = spawn("yt-dlp", [
-            ...getYtDlpCookieArgs(),
+            ...getYtDlpBaseArgs(),
+            "-f",
+            "bestaudio/best",
             "--no-playlist",
             "--dump-single-json",
             "--no-warnings",
@@ -903,7 +909,7 @@ function playNextInQueue(guild) {
     cleanupMusicProcesses(state);
 
     const ytdlpProc = spawn("yt-dlp", [
-        ...getYtDlpCookieArgs(),
+        ...getYtDlpBaseArgs(),
         "-f",
         "bestaudio/best",
         "--no-playlist",
