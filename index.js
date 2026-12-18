@@ -1091,6 +1091,14 @@ async function playNextInQueue(guild) {
         AUDIO_FORMAT_SELECTOR,
         "--no-playlist",
         "--no-warnings",
+        "--retries",
+        "infinite",
+        "--fragment-retries",
+        "infinite",
+        "--retry-sleep",
+        "1",
+        "--socket-timeout",
+        "15",
         "-o",
         "-",
         track.url,
@@ -1099,6 +1107,8 @@ async function playNextInQueue(guild) {
     const ffmpegArgs = [
         "-loglevel",
         "error",
+        "-fflags",
+        "+genpts+discardcorrupt",
         "-i",
         "pipe:0",
         "-vn",
@@ -1120,6 +1130,26 @@ async function playNextInQueue(guild) {
     ytdlpProc.stdout.pipe(ffmpegProc.stdin);
     ytdlpProc.stdout.on("error", () => { });
     ffmpegProc.stdin.on("error", () => { });
+
+    let ytdlpErr = "";
+    let ffmpegErr = "";
+    ytdlpProc.stderr.on("data", (d) => {
+        if (ytdlpErr.length < 500) ytdlpErr += d.toString();
+    });
+    ffmpegProc.stderr.on("data", (d) => {
+        if (ffmpegErr.length < 500) ffmpegErr += d.toString();
+    });
+
+    ytdlpProc.on("close", (code, signal) => {
+        if (code !== 0 && signal !== "SIGKILL") {
+            console.warn(`⚠️ yt-dlp berhenti (code=${code}): ${ytdlpErr.trim() || "-"}`);
+        }
+    });
+    ffmpegProc.on("close", (code, signal) => {
+        if (code !== 0 && signal !== "SIGKILL") {
+            console.warn(`⚠️ ffmpeg berhenti (code=${code}): ${ffmpegErr.trim() || "-"}`);
+        }
+    });
 
     ytdlpProc.on("error", (err) => {
         console.warn("⚠️ yt-dlp stream error:", err.message);
