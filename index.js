@@ -54,6 +54,7 @@ const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambo
 const BOSS_CONVO_WINDOW_MS = 2 * 60 * 1000;    // 2 menit dianggap masih ngobrol aktif bareng Gambol Asli
 const BOSS_SILENCE_DURATION_MS = 30 * 60 * 1000; // 30 menit diam kalau disuruh Gambol Asli (atau sampai dipanggil lagi)
 const BOT_NAME_REGEX = /\b(gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol)\b/i;
+const PLAY_INTENT_REGEX = /\b(play|putar|puter|puterin|putarin|muterin|setel|setelin|nyanyiin|lagu|skip|stop lagu)\b/i;
 const BOSS_CALL_BOT_REGEX = /\b(bot|gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol|kloningan|kembaran)\b/i;
 const BOSS_NAME_REGEX = /(gimbil|gambol|pambol)/i;
 const OPENROUTER_MODEL =
@@ -885,23 +886,27 @@ async function searchYoutubeTrack(query) {
         }
     }
 
+    // Kalau YouTube baru-baru ini gagal, langsung ke SoundCloud biar cepat
+    if (Date.now() < youtubeBlockedUntil) {
+        return runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
+    }
+
     try {
         return await runYtDlpSearch(`ytsearch1:${trimmed}`, trimmed);
     } catch (ytErr) {
-        console.warn(`⚠️ YouTube (cookies/default) gagal (${ytErr.message}), mencoba android_vr...`);
+        console.warn(`⚠️ YouTube gagal (${ytErr.message.slice(0, 160)}), pakai SoundCloud & skip YouTube 30 menit`);
+        youtubeBlockedUntil = Date.now() + YOUTUBE_BLOCK_COOLDOWN_MS;
         try {
-            return await runYtDlpSearch(`ytsearch1:${trimmed}`, trimmed, { androidVr: true });
-        } catch (vrErr) {
-            console.warn(`⚠️ YouTube android_vr gagal (${vrErr.message}), mencoba fallback SoundCloud...`);
-            try {
-                return await runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
-            } catch (scErr) {
-                console.warn(`⚠️ SoundCloud fallback juga gagal (${scErr.message})`);
-                throw ytErr;
-            }
+            return await runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
+        } catch (scErr) {
+            console.warn(`⚠️ SoundCloud fallback juga gagal (${scErr.message})`);
+            throw ytErr;
         }
     }
 }
+
+const YOUTUBE_BLOCK_COOLDOWN_MS = 30 * 60 * 1000;
+let youtubeBlockedUntil = 0;
 
 function playNextInQueue(guild) {
     const state = musicStates.get(guild.id);
@@ -1687,6 +1692,11 @@ async function processBufferedMessages(channelId) {
             throw new Error("OPENROUTER_API_KEY tidak ditemukan");
         }
 
+        const latestItemText = String(items[items.length - 1]?.content || "");
+        const playIntentNote = PLAY_INTENT_REGEX.test(latestItemText)
+            ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/skip/stop). Kalau memang begitu, WAJIB sertakan aksi yang sesuai (play_music dengan "query" judul+penyanyi yang jelas — kalau merujuk lagu "tadi", ambil judulnya dari obrolan sebelumnya) di JSON SEKARANG. Jangan cuma bilang "siap" tanpa aksi.`
+            : "";
+
         const voiceActionGuide = `\nKhusus voice & musik: jika ada yang menyuruhmu atau menyebut judul lagu untuk diputar, atau menyuruh masuk/keluar voice atau skip/stop lagu, WAJIB langsung sertakan aksi di JSON sekarang juga (jangan cuma bilang siap tanpa aksi):\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar lagu (YouTube judul/link): {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}`;
 
         const bossActionGuide = `\nKhusus perintah dari Bos: jika Bos menyuruh salah satu aksi di bawah (termasuk memutar lagu), WAJIB langsung sertakan di array "aksi" JSON sekarang juga (jangan cuma bilang siap tanpa mengeksekusi aksi):\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, skip, atau stop lagu: {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
@@ -1728,7 +1738,7 @@ async function processBufferedMessages(channelId) {
                 messages: [
                     {
                         role: "system",
-                        content: `${SYSTEM_PROMPT}${bossRulesSection}${bossStyleSection}${memberProfilesSection}\n\n${situationNote}`,
+                        content: `${SYSTEM_PROMPT}${bossRulesSection}${bossStyleSection}${memberProfilesSection}\n\n${situationNote}${playIntentNote}`,
                     },
                     ...llmMessages,
                 ],
@@ -1935,7 +1945,8 @@ client.on("messageCreate", async (message) => {
 
     let isDirect =
         message.mentions.has(client.user) ||
-        (isBoss ? BOSS_CALL_BOT_REGEX.test(userInput) : BOT_NAME_REGEX.test(userInput));
+        (isBoss ? BOSS_CALL_BOT_REGEX.test(userInput) : BOT_NAME_REGEX.test(userInput)) ||
+        (PLAY_INTENT_REGEX.test(userInput) && Boolean(getVoiceConnection(message.guildId)));
 
     const timeStr = formatWibTime(message.createdTimestamp);
     const bossTag = isBoss ? "[BOS / Gambol Asli] " : "";
