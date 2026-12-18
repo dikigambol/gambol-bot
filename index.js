@@ -54,8 +54,9 @@ const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambo
 const BOSS_CONVO_WINDOW_MS = 2 * 60 * 1000;    // 2 menit dianggap masih ngobrol aktif bareng Gambol 
 const BOSS_SILENCE_DURATION_MS = 30 * 60 * 1000; // 30 menit diam kalau disuruh Gambol  (atau sampai dipanggil lagi)
 const BOT_NAME_REGEX = /\b(gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol)\b/i;
-const PLAY_INTENT_REGEX = /\b(play|putar|puter|puterin|putarin|muterin|setel|setelin|nyanyiin|lagu|musik|music|skip|next|lewati|ganti|tuker|tukar|stop|matiin|berhenti|antrean|queue|spotify)\b/i;
-const SPOTIFY_URL_REGEX = /https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist)\/[a-zA-Z0-9]+[^\s]*/i;
+const PLAY_INTENT_REGEX = /\b(play|playkan|putar|putarkan|puter|puterin|putarin|muterin|setel|setelin|nyanyiin|lagu|musik|music|skip|next|lewati|ganti|tuker|tukar|stop|matiin|berhenti|antrean|antri|masukin|tambahin|queue|spotify|playlist|album)\b/i;
+const SPOTIFY_URL_REGEX = /https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist)\/([a-zA-Z0-9]+)[^\s]*/i;
+const MAX_SPOTIFY_PLAYLIST_TRACKS = 15;
 const BOSS_CALL_BOT_REGEX = /\b(bot|gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol|kloningan|kembaran)\b/i;
 const BOSS_NAME_REGEX = /(gimbil|gambol|pambol)/i;
 const OPENROUTER_MODEL =
@@ -117,6 +118,19 @@ Cara kamu memperhatikan obrolan, selektif membalas & menyebut nama (SANGAT PENTI
   * "cepat": lagi tektokan seru/reaksi spontan singkat ("hayokk", "anjayyy", dll), baru dipanggil langsung, atau pas dapat perintah dari Bos.
   * "sedang": tempo obrolan santai biasa.
   * "lama": lagi agak santai/sibuk/mikir dulu sebelum nimbrung (cocok biar gak terasa standby terus kayak bot).
+
+Kemampuan & Batasan kamu (WAJIB jujur, JANGAN pernah pura-pura bisa atau bilang "siap/otw" kalau disuruh hal di luar kemampuan):
+- Yang BISA kamu lakukan untuk semua member:
+  * Ngobrol santai, bercanda, curhat, jawab pertanyaan, dan lihat gambar/GIF/stiker yang dikirim di chat.
+  * Masuk & keluar voice channel (kalau sendirian 2 menit, kamu otomatis keluar sendiri).
+  * Putar, ganti, antre, skip, dan stop lagu di voice channel pakai judul lagu, link YouTube, atau link Spotify (lagu satuan, album, maupun playlist hingga 15 lagu).
+- Yang KHUSUS cuma bisa disuruh oleh Bos ([BOS / Gambol ]):
+  * Simpan atau hapus aturan tetap, kirim chat ke channel lain, dan disconnect/kick seseorang dari voice channel. Kalau member biasa minta ini, tolak santai (bilang cuma nurut Bos).
+- Yang TIDAK BISA kamu lakukan (WAJIB tolak jujur dengan gaya santai kalau diminta):
+  * Aksi admin/moderasi server (kick/ban/timeout member, hapus chat massal, ubah role, ubah nama/setting channel atau server).
+  * Bikin atau kirim file, gambar, video, voice note, atau ngomong/TTS langsung di voice channel (di voice cuma bisa muter lagu).
+  * Menjalankan slash command milik bot lain (seperti /play bot sebelah), DM/chat pribadi ke orang, atau baca data/akun pribadi orang.
+- Kalau ada yang nanya "kamu bisa ngapain aja?" / "fitur kamu apa?", jelaskan poin bisa & gak bisanya dengan santai dan ringkas sesuai gaya ngobrolmu (jangan kaku kayak buku panduan).
 
 FORMAT OUTPUT WAJIB JSON VALID (tanpa teks lain di luar JSON):
 Jika memilih DIAM / mantau saja:
@@ -790,18 +804,36 @@ function getOrCreateMusicState(guild) {
     player.on(AudioPlayerStatus.Idle, () => {
         cleanupMusicProcesses(state);
         state.current = null;
-        playNextInQueue(guild);
+        playNextInQueue(guild).catch((err) =>
+            console.warn("⚠️ playNextInQueue error:", err.message)
+        );
     });
 
     player.on("error", (err) => {
         console.warn(`⚠️ AudioPlayer error (${guild.name}):`, err.message);
         cleanupMusicProcesses(state);
         state.current = null;
-        playNextInQueue(guild);
+        playNextInQueue(guild).catch((err2) =>
+            console.warn("⚠️ playNextInQueue error:", err2.message)
+        );
     });
 
     musicStates.set(guild.id, state);
     return state;
+}
+
+function skipCurrentTrack(guild) {
+    const state = musicStates.get(guild.id);
+    if (!state) return;
+    if (state.player.state.status !== AudioPlayerStatus.Idle) {
+        state.player.stop(true);
+    } else {
+        cleanupMusicProcesses(state);
+        state.current = null;
+        playNextInQueue(guild).catch((err) =>
+            console.warn("⚠️ playNextInQueue error:", err.message)
+        );
+    }
 }
 
 function stopGuildMusic(guildId) {
@@ -913,6 +945,73 @@ async function resolveSpotifyQuery(spotifyUrl) {
     return null;
 }
 
+function findTrackListInNextData(node) {
+    if (!node || typeof node !== "object") return null;
+    if (Array.isArray(node.trackList) && node.trackList.length > 0) {
+        return node;
+    }
+    for (const val of Object.values(node)) {
+        if (val && typeof val === "object") {
+            const found = findTrackListInNextData(val);
+            if (found) return found;
+        }
+    }
+    return null;
+}
+
+async function resolveSpotifyInput(spotifyUrl) {
+    const match = String(spotifyUrl || "").match(SPOTIFY_URL_REGEX);
+    if (!match) return null;
+
+    const kind = match[1].toLowerCase();
+    const id = match[2];
+    const cleanUrl = match[0].split("?")[0];
+
+    if (kind === "track") {
+        const single = await resolveSpotifyQuery(cleanUrl);
+        return single ? { type: "track", name: single, queries: [single] } : null;
+    }
+
+    try {
+        const embedUrl = `https://open.spotify.com/embed/${kind}/${id}`;
+        const res = await axios.get(embedUrl, {
+            timeout: 7000,
+            headers: { "User-Agent": "Mozilla/5.0" },
+        });
+        const html = typeof res.data === "string" ? res.data : "";
+        const nextDataMatch = html.match(
+            /<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i
+        );
+        if (nextDataMatch?.[1]) {
+            const nextData = JSON.parse(nextDataMatch[1]);
+            const entity = findTrackListInNextData(nextData);
+            if (entity && Array.isArray(entity.trackList)) {
+                const queries = entity.trackList
+                    .slice(0, MAX_SPOTIFY_PLAYLIST_TRACKS)
+                    .map((t) => {
+                        const title = String(t.title || "").trim();
+                        const artist = String(t.subtitle || "").replace(/\u00a0/g, " ").trim();
+                        if (!title) return "";
+                        return artist ? `${artist} - ${title}` : title;
+                    })
+                    .filter(Boolean);
+
+                if (queries.length > 0) {
+                    return {
+                        type: kind,
+                        name: String(entity.name || entity.title || "").trim() || kind,
+                        queries,
+                    };
+                }
+            }
+        }
+    } catch (err) {
+        console.warn(`⚠️ Gagal membaca ${kind} Spotify:`, err.message);
+    }
+
+    return null;
+}
+
 async function searchYoutubeTrack(query) {
     let trimmed = String(query || "").trim();
     if (!trimmed) throw new Error("Judul atau link lagu kosong");
@@ -932,7 +1031,7 @@ async function searchYoutubeTrack(query) {
     return runYtDlpSearch(target, trimmed);
 }
 
-function playNextInQueue(guild) {
+async function playNextInQueue(guild) {
     const state = musicStates.get(guild.id);
     if (!state) return;
 
@@ -951,6 +1050,40 @@ function playNextInQueue(guild) {
     const track = state.queue.shift();
     state.current = track;
     cleanupMusicProcesses(state);
+
+    // Lazy-load lagu dari antrean playlist saat gilirannya tiba
+    if (!track.url && track.searchQuery) {
+        let lazyLoader = track.loaderMsg || null;
+        track.loaderMsg = null;
+        if (!lazyLoader && state.textChannel) {
+            lazyLoader = await state.textChannel
+                .send(`⏳ Lagi muat antrean berikutnya: **${track.title}**...`)
+                .catch(() => null);
+        }
+        try {
+            const resolved = await runYtDlpSearch(`ytsearch1:${track.searchQuery}`, track.title);
+            // Pastikan state belum di-stop atau di-skip saat proses pencarian
+            if (state.current !== track || !getVoiceConnection(guild.id)) {
+                if (lazyLoader) lazyLoader.delete().catch(() => { });
+                return;
+            }
+            track.title = resolved.title;
+            track.url = resolved.url;
+            track.isOpus = resolved.isOpus;
+            track.loaderMsg = lazyLoader;
+        } catch (err) {
+            console.warn(`⚠️ Gagal muat antrean "${track.searchQuery}":`, err.message);
+            if (lazyLoader) {
+                lazyLoader.edit(`⏭️ Lewati **${track.title}** (gagal dimuat)`).catch(() => { });
+            } else if (state.textChannel) {
+                state.textChannel
+                    .send(`⏭️ Lewati **${track.title}** (gagal dimuat)`)
+                    .catch(() => { });
+            }
+            state.current = null;
+            return playNextInQueue(guild);
+        }
+    }
 
     const ytdlpProc = spawn("yt-dlp", [
         ...getYtDlpBaseArgs(),
@@ -1211,8 +1344,13 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId, cont
                 conn = connectToGuildVoice(guild, targetVoice);
             }
 
-            const displayQuery = SPOTIFY_URL_REGEX.test(action.query)
-                ? "lagu dari Spotify"
+            const spotifyMatch = action.query.match(SPOTIFY_URL_REGEX);
+            const isSpotifyPlaylist =
+                spotifyMatch && ["playlist", "album"].includes(spotifyMatch[1].toLowerCase());
+            const displayQuery = spotifyMatch
+                ? isSpotifyPlaylist
+                    ? "playlist/album Spotify"
+                    : "lagu dari Spotify"
                 : action.query.trim().slice(0, 80);
             const loaderFrames = [
                 `⏳ Lagi nyari & muat **${displayQuery}**`,
@@ -1233,11 +1371,58 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId, cont
             };
 
             try {
-                const track = await searchYoutubeTrack(action.query);
-                stopLoaderTimer();
                 const state = getOrCreateMusicState(guild);
                 state.textChannel = sourceChannel;
                 conn.subscribe(state.player);
+
+                if (isSpotifyPlaylist) {
+                    const resolvedList = await resolveSpotifyInput(spotifyMatch[0]);
+                    stopLoaderTimer();
+                    if (!resolvedList || resolvedList.queries.length === 0) {
+                        throw new Error("Playlist/album Spotify kosong atau tidak bisa dibaca");
+                    }
+
+                    const lazyTracks = resolvedList.queries.map((q) => ({
+                        title: q,
+                        searchQuery: q,
+                        url: null,
+                        isOpus: true,
+                    }));
+
+                    const isBusy =
+                        state.current || state.player.state.status !== AudioPlayerStatus.Idle;
+                    if (isBusy) {
+                        if (action.ganti || wantsReplaceFromText) {
+                            lazyTracks[0].loaderMsg = loaderMsg;
+                            state.queue.unshift(...lazyTracks);
+                            skipCurrentTrack(guild);
+                            notices.push(
+                                `📃 Mengganti ke **${lazyTracks.length} lagu** dari Spotify (${resolvedList.name})`
+                            );
+                        } else {
+                            state.queue.push(...lazyTracks);
+                            const queueText = `🎶 Masuk antrean **${lazyTracks.length} lagu** dari Spotify (**${resolvedList.name}**)`;
+                            if (loaderMsg) {
+                                await loaderMsg.edit(queueText).catch(() => notices.push(queueText));
+                            } else {
+                                notices.push(queueText);
+                            }
+                        }
+                    } else {
+                        lazyTracks[0].loaderMsg = loaderMsg;
+                        state.queue.push(...lazyTracks);
+                        if (lazyTracks.length > 1) {
+                            notices.push(
+                                `📃 Dimuat **${lazyTracks.length} lagu** dari Spotify (**${resolvedList.name}**, sisa antrean akan dimuat otomatis saat giliran)`
+                            );
+                        }
+                        playNextInQueue(guild);
+                    }
+                    continue;
+                }
+
+                const track = await searchYoutubeTrack(action.query);
+                stopLoaderTimer();
 
                 const isSameCurrent =
                     state.current &&
@@ -1256,7 +1441,7 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId, cont
                     if (action.ganti || wantsReplaceFromText) {
                         track.loaderMsg = loaderMsg;
                         state.queue.unshift(track);
-                        state.player.stop(true);
+                        skipCurrentTrack(guild);
                     } else {
                         state.queue.push(track);
                         const queueText = `🎶 Masuk antrean (#${state.queue.length}): **${track.title}**`;
@@ -1287,7 +1472,7 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId, cont
                 notices.push("lagi gak ada lagu yang diputer nih");
             } else {
                 const skipped = state.current.title;
-                state.player.stop(true);
+                skipCurrentTrack(guild);
                 notices.push(`⏭️ Skip **${skipped}**`);
             }
         } else if (tipe === "stop_music") {
@@ -1802,9 +1987,10 @@ async function processBufferedMessages(channelId) {
         }
 
         const latestItemText = String(items[items.length - 1]?.content || "");
-        const playIntentNote = PLAY_INTENT_REGEX.test(latestItemText)
-            ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/ganti/skip/stop). Kalau memang begitu, WAJIB sertakan aksi di JSON SEKARANG:\n- Skip/lewati: {"tipe": "skip_music"}\n- Stop/matiin lagu: {"tipe": "stop_music"}\n- Ganti lagu yang sedang main: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik", "ganti": true}\n- Putar/tambah lagu: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik"}\nPENTING: "query" WAJIB berupa Nama Artis - Judul Lagu yang nyata & spesifik (contoh "Fourtwnty - Zona Nyaman", "Samsons - Kenangan Terindah"), JANGAN tulis deskripsi umum seperti "lagu sedih" atau "lagu folk indie". Jika ada link Spotify, masukkan linknya apa adanya.`
-            : "";
+        const playIntentNote =
+            PLAY_INTENT_REGEX.test(latestItemText) || SPOTIFY_URL_REGEX.test(latestItemText)
+                ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/ganti/skip/stop/antrean). Kalau memang begitu, WAJIB sertakan aksi di JSON SEKARANG:\n- Skip/lewati: {"tipe": "skip_music"}\n- Stop/matiin lagu: {"tipe": "stop_music"}\n- Ganti lagu yang sedang main: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik atau link", "ganti": true}\n- Putar/tambah ke antrean (lagu atau playlist/album Spotify): {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik atau link"}\nPENTING: "query" WAJIB berupa Nama Artis - Judul Lagu yang nyata & spesifik, atau link Spotify (track/playlist/album) apa adanya.`
+                : "";
 
         const voiceActionGuide = `\nKhusus voice & musik: HANYA keluarkan aksi jika pesan TERBARU secara eksplisit menyuruh masuk/keluar voice atau putar/ganti/skip/stop lagu. JANGAN memanggil play_music jika pesan terbaru hanya mengomentari lagu yang sedang main (misal "sedih banget", "enak nih", "galau", "wkwk") atau mengulangi perintah dari chat sebelumnya:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar/ganti lagu (judul spesifik/link YouTube/link Spotify): {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}${buildMusicStatusContext(channel.guild)}`;
 
@@ -2059,7 +2245,8 @@ client.on("messageCreate", async (message) => {
     let repliedToOtherHuman = false;
 
     const hasVoiceConn = Boolean(getVoiceConnection(message.guildId));
-    const hasPlayIntent = PLAY_INTENT_REGEX.test(userInput);
+    const hasPlayIntent =
+        PLAY_INTENT_REGEX.test(userInput) || SPOTIFY_URL_REGEX.test(userInput);
     const activeMusic = musicStates.get(message.guildId);
 
     // Fast-path instan untuk skip / stop lagu saat sedang memutar tanpa tunggu AI
@@ -2083,7 +2270,7 @@ client.on("messageCreate", async (message) => {
                 ? `⏭️ skip **${activeMusic.current.title}**`
                 : "⏹️ oke lagunya kumatiin ya";
             if (isFastSkip) {
-                activeMusic.player.stop(true);
+                skipCurrentTrack(message.guild);
             } else {
                 stopGuildMusic(message.guildId);
             }
