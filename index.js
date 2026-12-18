@@ -22,7 +22,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.get("/", (req, res) => {
-    res.send("🟢 Jokodeh Bot is alive");
+    res.send("🟢 Gambot Bot is alive");
 });
 
 app.listen(PORT, () => {
@@ -760,13 +760,13 @@ function cleanupMusicProcesses(state) {
     if (state.ffmpegProc) {
         try {
             state.ffmpegProc.kill("SIGKILL");
-        } catch {}
+        } catch { }
         state.ffmpegProc = null;
     }
     if (state.ytdlpProc) {
         try {
             state.ytdlpProc.kill("SIGKILL");
-        } catch {}
+        } catch { }
         state.ytdlpProc = null;
     }
 }
@@ -810,11 +810,11 @@ function stopGuildMusic(guildId) {
     cleanupMusicProcesses(state);
     try {
         state.player.stop(true);
-    } catch {}
+    } catch { }
 }
 
 function getYtDlpBaseArgs() {
-    const args = ["--js-runtimes", "node"];
+    const args = ["--js-runtimes", "node", "--remote-components", "ejs:github"];
     if (fs.existsSync(COOKIES_FILE)) {
         args.push("--cookies", COOKIES_FILE);
     }
@@ -882,7 +882,8 @@ async function searchYoutubeTrack(query) {
         console.warn(`⚠️ YouTube gagal (${ytErr.message}), mencoba fallback SoundCloud...`);
         try {
             return await runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
-        } catch {
+        } catch (scErr) {
+            console.warn(`⚠️ SoundCloud fallback juga gagal (${scErr.message})`);
             throw ytErr;
         }
     }
@@ -942,8 +943,8 @@ function playNextInQueue(guild) {
     state.ffmpegProc = ffmpegProc;
 
     ytdlpProc.stdout.pipe(ffmpegProc.stdin);
-    ytdlpProc.stdout.on("error", () => {});
-    ffmpegProc.stdin.on("error", () => {});
+    ytdlpProc.stdout.on("error", () => { });
+    ffmpegProc.stdin.on("error", () => { });
 
     ytdlpProc.on("error", (err) => {
         console.warn("⚠️ yt-dlp stream error:", err.message);
@@ -961,7 +962,7 @@ function playNextInQueue(guild) {
     console.log(`🎵 Memutar di ${guild.name}: ${track.title}`);
 
     if (state.textChannel) {
-        state.textChannel.send(`🎵 Lagi muter: **${track.title}**`).catch(() => {});
+        state.textChannel.send(`🎵 Lagi muter: **${track.title}**`).catch(() => { });
     }
 }
 
@@ -983,7 +984,7 @@ function connectToGuildVoice(guild, targetVoice) {
         stopGuildMusic(guild.id);
         try {
             connection.destroy();
-        } catch {}
+        } catch { }
     });
     console.log(`🔊 Gabung voice channel #${targetVoice.name}`);
     setTimeout(() => checkVoiceAloneState(guild), 1500);
@@ -1350,7 +1351,7 @@ async function trackMemberMessage(user, member, rawText, triggerAnalyze = true) 
         (profile.lastAnalyzedCount === 0 ||
             profile.messageCount - profile.lastAnalyzedCount >= MEMBER_ANALYZE_INTERVAL)
     ) {
-        analyzeMemberProfile(userId).catch(() => {});
+        analyzeMemberProfile(userId).catch(() => { });
     }
 }
 
@@ -1521,9 +1522,9 @@ const allowedChannelIds = new Set(
     allowAllGuildChannels
         ? []
         : rawAllowedChannels
-              .split(",")
-              .map((id) => id.trim())
-              .filter(Boolean)
+            .split(",")
+            .map((id) => id.trim())
+            .filter(Boolean)
 );
 
 const client = new Client({
@@ -1742,7 +1743,7 @@ async function processBufferedMessages(channelId) {
             const latestUserId = items[items.length - 1]?.userId || null;
             const voiceNotices = await executeVoiceActions(channel, decision.aksi, latestUserId);
             for (const notice of voiceNotices) {
-                await channel.send(notice).catch(() => {});
+                await channel.send(notice).catch(() => { });
             }
         }
 
@@ -1750,7 +1751,7 @@ async function processBufferedMessages(channelId) {
         if (isBossEngaged && Array.isArray(decision.aksi) && decision.aksi.length > 0) {
             const actionNotices = await executeBossActions(channel, decision.aksi);
             for (const notice of actionNotices) {
-                await channel.send(notice).catch(() => {});
+                await channel.send(notice).catch(() => { });
             }
         }
 
@@ -1815,7 +1816,7 @@ async function processBufferedMessages(channelId) {
                 bubble = bubble.substring(0, 1990) + "...";
             }
 
-            await channel.sendTyping().catch(() => {});
+            await channel.sendTyping().catch(() => { });
             const typingDelay = Math.min(
                 Math.max(
                     bubble.length * randomInt(timing.msPerCharMin, timing.msPerCharMax),
@@ -1865,7 +1866,7 @@ async function processBufferedMessages(channelId) {
 
         // Hanya beri tahu di channel kalau memang dipanggil langsung
         if (isDirect) {
-            await channel.send("bentar yak, dc ku lagi nge-lag nih").catch(() => {});
+            await channel.send("bentar yak, dc ku lagi nge-lag nih").catch(() => { });
         }
     } finally {
         processingChannels.delete(channelId);
@@ -1905,10 +1906,10 @@ client.on("messageCreate", async (message) => {
 
     const isBoss = isBossUser(message.author, message.member);
     if (isBoss) {
-        recordBossStyleSample(message.content).catch(() => {});
+        recordBossStyleSample(message.content).catch(() => { });
     }
     trackMemberMessage(message.author, message.member, message.content, true).catch(
-        () => {}
+        () => { }
     );
     let repliedToBot = false;
     let repliedToOtherHuman = false;
@@ -2024,8 +2025,8 @@ client.on("messageCreate", async (message) => {
             existing.isBossCommand || existing.isBossConvo
                 ? 1500
                 : existing.isDirect
-                ? DIRECT_DEBOUNCE_MS
-                : OBSERVE_DEBOUNCE_MS;
+                    ? DIRECT_DEBOUNCE_MS
+                    : OBSERVE_DEBOUNCE_MS;
         existing.timer = setTimeout(
             () => processBufferedMessages(message.channelId),
             delay
@@ -2035,8 +2036,8 @@ client.on("messageCreate", async (message) => {
             isBossCommand || isBossConvo
                 ? 1500
                 : isDirect
-                ? DIRECT_DEBOUNCE_MS
-                : OBSERVE_DEBOUNCE_MS;
+                    ? DIRECT_DEBOUNCE_MS
+                    : OBSERVE_DEBOUNCE_MS;
         const timer = setTimeout(
             () => processBufferedMessages(message.channelId),
             delay
