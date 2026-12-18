@@ -2,6 +2,11 @@ require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
 const { Client, GatewayIntentBits } = require("discord.js");
+const {
+    joinVoiceChannel,
+    getVoiceConnection,
+    VoiceConnectionStatus,
+} = require("@discordjs/voice");
 const axios = require("axios");
 const express = require("express");
 
@@ -27,6 +32,7 @@ app.listen(PORT, () => {
 const CACHE_DIR = path.join(__dirname, "cache");
 const BOT_STATE_FILE = path.join(CACHE_DIR, "bot-state.json");
 const BOSS_STYLE_FILE = path.join(CACHE_DIR, "boss-style.json");
+const BOSS_RULES_FILE = path.join(CACHE_DIR, "boss-rules.json");
 const MEMBER_PROFILES_FILE = path.join(CACHE_DIR, "member-profiles.json");
 const MAX_HISTORY = 35;
 const MAX_BOSS_STYLE_SAMPLES = 40;
@@ -41,8 +47,8 @@ const LURK_COOLDOWN_MS = 30000;        // Jeda minimal 30 detik antar pengecekan
 const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambol Asli lagi aktif chat dgn orang lain
 const BOSS_CONVO_WINDOW_MS = 2 * 60 * 1000;    // 2 menit dianggap masih ngobrol aktif bareng Gambol Asli
 const BOSS_SILENCE_DURATION_MS = 30 * 60 * 1000; // 30 menit diam kalau disuruh Gambol Asli (atau sampai dipanggil lagi)
-const BOT_NAME_REGEX = /\b(mbol|mbil|gambol|gimbil|pambol)\b/i;
-const BOSS_CALL_BOT_REGEX = /\b(bot|mbol|mbil|gambol|gimbil|pambol|kloningan|kembaran)\b/i;
+const BOT_NAME_REGEX = /\b(gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol)\b/i;
+const BOSS_CALL_BOT_REGEX = /\b(bot|gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol|kloningan|kembaran)\b/i;
 const BOSS_NAME_REGEX = /(gimbil|gambol|pambol)/i;
 const OPENROUTER_MODEL =
     process.env.OPENROUTER_MODEL || "google/gemini-3.1-flash-lite-preview";
@@ -62,7 +68,7 @@ function isBossUser(user, member) {
     return names.some((n) => BOSS_NAME_REGEX.test(n));
 }
 
-const SYSTEM_PROMPT = `Kamu adalah gambol (sering dipanggil gimbil atau pambol). Kamu bukan AI kaku, kamu teman nongkrong yang punya perasaan di server Discord ini. Jangan pernah perkenalan, jangan pernah bilang kamu AI/asisten.
+const SYSTEM_PROMPT = `Kamu adalah gambol (sering dipanggil gambot, mbot, mbol, gimbil, pambol, atau pakmbol). Kamu bukan AI kaku, kamu teman nongkrong yang punya perasaan di server Discord ini. Jangan pernah perkenalan, jangan pernah bilang kamu AI/asisten.
 
 Bos sejati kamu adalah "Gambol Asli" (di chat ditandai [BOS / Gambol Asli]):
 - Kamu sangat hormat, setia, dan 100% NURUT sama Gambol Asli.
@@ -188,8 +194,9 @@ function parseAiDecision(raw) {
             const parsed = JSON.parse(jsonMatch[0]);
             if (parsed && typeof parsed === "object") {
                 const perintahDiam = Boolean(parsed.perintah_diam);
+                const aksi = Array.isArray(parsed.aksi) ? parsed.aksi : [];
                 if (parsed.balas === false) {
-                    return { balas: false, perintahDiam };
+                    return { balas: false, perintahDiam, aksi };
                 }
 
                 let rawBubbles = [];
@@ -204,7 +211,7 @@ function parseAiDecision(raw) {
                     .slice(0, 3);
 
                 if (bubbles.length === 0) {
-                    return { balas: false, perintahDiam };
+                    return { balas: false, perintahDiam, aksi };
                 }
 
                 const speed = ["cepat", "sedang", "lama"].includes(
@@ -223,6 +230,7 @@ function parseAiDecision(raw) {
                     kecepatan: speed,
                     replyRef,
                     perintahDiam,
+                    aksi,
                     bubbles,
                 };
             }
@@ -302,6 +310,7 @@ function formatWibTime(timestampMs = Date.now()) {
 
 function isAllowedChannel(channel) {
     if (!channel) return false;
+    if (allowAllGuildChannels) return Boolean(channel.guildId);
     if (allowedChannelIds.has(channel.id)) return true;
     // Izinkan juga thread di dalam channel yang diizinkan
     if (channel.parentId && allowedChannelIds.has(channel.parentId)) return true;
@@ -541,6 +550,351 @@ function buildBossStylePromptSection() {
     const recent = bossStyleSamples.slice(-PROMPT_BOSS_STYLE_SAMPLES);
     const lines = recent.map((s) => `- "${s.replace(/"/g, "'")}"`).join("\n");
     return `\n\nGaya chat asli terbaru dari Gambol Asli di server ini (PELAJARI diksi, singkatan, partikel, dan ritme bicaranya agar kamu makin mirip aslinya — JANGAN copy-paste mentah):\n${lines}`;
+}
+
+function loadBossRules() {
+    try {
+        const raw = fs.readFileSync(BOSS_RULES_FILE, "utf8");
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+let bossRules = loadBossRules();
+
+async function saveBossRules() {
+    try {
+        await fs.promises.mkdir(CACHE_DIR, { recursive: true });
+        await fs.promises.writeFile(
+            BOSS_RULES_FILE,
+            JSON.stringify(bossRules.slice(-30), null, 2),
+            "utf8"
+        );
+    } catch (err) {
+        console.warn("⚠️ Gagal menyimpan boss-rules.json:", err.message);
+    }
+}
+
+function buildBossRulesPromptSection() {
+    if (bossRules.length === 0) return "";
+    const lines = bossRules.map((r, idx) => `${idx + 1}. ${r.rule}`).join("\n");
+    return `\n\nATURAN PERMANEN dari Gambol Asli (WAJIB kamu patuhi saat ngobrol dengan siapa pun):\n${lines}`;
+}
+
+function normalizeNameForMatch(text) {
+    return String(text || "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .trim();
+}
+
+function resolveGuildTextChannel(guild, query) {
+    if (!guild || !query) return null;
+    const raw = String(query).trim();
+    const idMatch = raw.match(/\d{15,22}/);
+    if (idMatch) {
+        const byId = guild.channels.cache.get(idMatch[0]);
+        if (byId && byId.isTextBased() && !byId.isDMBased()) return byId;
+    }
+
+    const cleaned = normalizeNameForMatch(raw.replace(/^#/, ""));
+    if (!cleaned) return null;
+
+    const textChannels = [...guild.channels.cache.values()].filter(
+        (ch) => ch.isTextBased() && !ch.isDMBased() && typeof ch.send === "function"
+    );
+
+    const exact = textChannels.find((ch) => normalizeNameForMatch(ch.name) === cleaned);
+    if (exact) return exact;
+
+    return (
+        textChannels.find((ch) => normalizeNameForMatch(ch.name).includes(cleaned)) ||
+        textChannels.find((ch) => cleaned.includes(normalizeNameForMatch(ch.name))) ||
+        null
+    );
+}
+
+function findVoiceMemberInGuild(guild, targetQuery) {
+    if (!guild || !targetQuery) return null;
+    const raw = String(targetQuery).trim();
+    const voiceMembers = [...guild.voiceStates.cache.values()]
+        .filter((vs) => vs.channelId && vs.member)
+        .map((vs) => vs.member);
+
+    if (voiceMembers.length === 0) return null;
+
+    const idMatch = raw.match(/\d{15,22}/);
+    if (idMatch) {
+        const byId = voiceMembers.find((m) => m.id === idMatch[0]);
+        if (byId) return byId;
+    }
+
+    const cleaned = normalizeNameForMatch(raw.replace(/^@/, ""));
+    if (!cleaned) return null;
+
+    const exact = voiceMembers.find((m) =>
+        [m.displayName, m.user?.globalName, m.user?.username]
+            .filter(Boolean)
+            .some((n) => normalizeNameForMatch(n) === cleaned)
+    );
+    if (exact) return exact;
+
+    return (
+        voiceMembers.find((m) =>
+            [m.displayName, m.user?.globalName, m.user?.username]
+                .filter(Boolean)
+                .some((n) => normalizeNameForMatch(n).includes(cleaned))
+        ) || null
+    );
+}
+
+function buildBossServerContext(guild) {
+    if (!guild) return "";
+    const channels = [...guild.channels.cache.values()]
+        .filter((ch) => ch.isTextBased() && !ch.isDMBased() && !ch.isThread())
+        .slice(0, 25)
+        .map((ch) => `#${ch.name}`)
+        .join(", ");
+
+    const voiceList = [...guild.voiceStates.cache.values()]
+        .filter((vs) => vs.channelId && vs.member)
+        .map(
+            (vs) =>
+                `${vs.member.displayName || vs.member.user.username} (@${vs.member.user.username}, di #${vs.channel?.name || "voice"})`
+        )
+        .join("; ");
+
+    return `\nInfo server saat ini:\n- Daftar channel teks: ${channels || "-"}\n- Yang lagi di voice channel: ${voiceList || "tidak ada"}`;
+}
+
+async function executeBossActions(sourceChannel, actions) {
+    if (!Array.isArray(actions) || actions.length === 0) return [];
+    const notices = [];
+
+    for (const action of actions) {
+        if (!action || typeof action !== "object") continue;
+        const tipe = String(action.tipe || "").toLowerCase().trim();
+
+        if (tipe === "tambah_aturan" && typeof action.aturan === "string" && action.aturan.trim()) {
+            const ruleText = action.aturan.trim().slice(0, 300);
+            const exists = bossRules.some(
+                (r) => r.rule.toLowerCase() === ruleText.toLowerCase()
+            );
+            if (!exists) {
+                bossRules.push({ rule: ruleText, createdAt: Date.now() });
+                if (bossRules.length > 30) {
+                    bossRules = bossRules.slice(-30);
+                }
+                await saveBossRules();
+                console.log(`👑 Aturan baru dari Bos disimpan: ${ruleText}`);
+            }
+        } else if (tipe === "hapus_aturan") {
+            const kw = String(action.kata_kunci || "").toLowerCase().trim();
+            if (kw === "semua" || kw === "all") {
+                bossRules = [];
+                await saveBossRules();
+                console.log("👑 Semua aturan Bos dihapus");
+            } else if (kw) {
+                const before = bossRules.length;
+                bossRules = bossRules.filter((r) => !r.rule.toLowerCase().includes(kw));
+                if (bossRules.length !== before) {
+                    await saveBossRules();
+                    console.log(`👑 Aturan dengan kata kunci "${kw}" dihapus`);
+                }
+            }
+        } else if (
+            tipe === "kirim_chat" &&
+            typeof action.channel === "string" &&
+            typeof action.pesan === "string" &&
+            action.pesan.trim()
+        ) {
+            const targetChannel = resolveGuildTextChannel(sourceChannel.guild, action.channel);
+            if (!targetChannel) {
+                notices.push(`eh bos, channel "${action.channel}" gak ketemu nih`);
+                continue;
+            }
+            const msgText = action.pesan.trim().slice(0, 1990);
+            try {
+                await targetChannel.send(msgText);
+                const targetHistory = await loadChannelHistory(targetChannel.id);
+                targetHistory.push({ role: "assistant", content: msgText });
+                await saveChannelHistory(targetChannel.id, targetHistory);
+                console.log(`👑 Kirim chat ke #${targetChannel.name}: ${msgText}`);
+            } catch (err) {
+                console.warn(`⚠️ Gagal kirim chat ke #${targetChannel.name}:`, err.message);
+                notices.push(`gagal kirim chat ke #${targetChannel.name} bos (${err.message})`);
+            }
+        } else if (tipe === "disconnect_voice" && typeof action.target === "string" && action.target.trim()) {
+            const member = findVoiceMemberInGuild(sourceChannel.guild, action.target);
+            if (!member) {
+                notices.push(`eh bos, "${action.target}" lagi gak ada di voice channel deh`);
+                continue;
+            }
+            try {
+                await member.voice.disconnect("Disuruh Gambol Asli");
+                console.log(`👑 Disconnect voice member: ${member.user.tag}`);
+            } catch (err) {
+                console.warn(`⚠️ Gagal disconnect ${member.user.tag}:`, err.message);
+                notices.push(`gagal disconnect ${member.displayName} bos (cek izin Move Members buat bot ya)`);
+            }
+        }
+    }
+
+    return notices;
+}
+
+const VOICE_ALONE_TIMEOUT_MS = 2 * 60 * 1000; // 2 menit sendirian -> keluar otomatis
+const voiceAloneTimers = new Map();
+
+function clearVoiceAloneTimer(guildId) {
+    const existing = voiceAloneTimers.get(guildId);
+    if (existing) {
+        clearTimeout(existing);
+        voiceAloneTimers.delete(guildId);
+    }
+}
+
+function checkVoiceAloneState(guild) {
+    if (!guild) return;
+    const connection = getVoiceConnection(guild.id);
+    if (!connection) {
+        clearVoiceAloneTimer(guild.id);
+        return;
+    }
+
+    const botChannelId = guild.members.me?.voice?.channelId || connection.joinConfig?.channelId;
+    const voiceChannel = botChannelId ? guild.channels.cache.get(botChannelId) : null;
+    if (!voiceChannel) {
+        clearVoiceAloneTimer(guild.id);
+        return;
+    }
+
+    const humanCount = voiceChannel.members.filter((m) => !m.user.bot).size;
+
+    if (humanCount === 0) {
+        if (!voiceAloneTimers.has(guild.id)) {
+            console.log(`⏳ Sendirian di voice #${voiceChannel.name}, tunggu 2 menit sebelum keluar`);
+            const timer = setTimeout(() => {
+                voiceAloneTimers.delete(guild.id);
+                const conn = getVoiceConnection(guild.id);
+                if (!conn) return;
+                const chId = guild.members.me?.voice?.channelId || conn.joinConfig?.channelId;
+                const ch = chId ? guild.channels.cache.get(chId) : null;
+                const humansNow = ch ? ch.members.filter((m) => !m.user.bot).size : 0;
+                if (humansNow === 0) {
+                    conn.destroy();
+                    console.log(`👋 Keluar dari voice #${ch?.name || chId} karena sendirian 2 menit`);
+                }
+            }, VOICE_ALONE_TIMEOUT_MS);
+            voiceAloneTimers.set(guild.id, timer);
+        }
+    } else {
+        if (voiceAloneTimers.has(guild.id)) {
+            console.log(`👥 Ada orang di voice #${voiceChannel.name}, timer keluar dibatalkan`);
+            clearVoiceAloneTimer(guild.id);
+        }
+    }
+}
+
+function resolveGuildVoiceChannel(guild, query, requesterUserId) {
+    if (!guild) return null;
+    const voiceChannels = [...guild.channels.cache.values()].filter(
+        (ch) => typeof ch.isVoiceBased === "function" && ch.isVoiceBased()
+    );
+    if (voiceChannels.length === 0) return null;
+
+    const raw = String(query || "").trim();
+    if (raw) {
+        const idMatch = raw.match(/\d{15,22}/);
+        if (idMatch) {
+            const byId = voiceChannels.find((ch) => ch.id === idMatch[0]);
+            if (byId) return byId;
+        }
+
+        const cleaned = normalizeNameForMatch(raw.replace(/^#/, ""));
+        if (cleaned) {
+            const exact = voiceChannels.find((ch) => normalizeNameForMatch(ch.name) === cleaned);
+            if (exact) return exact;
+
+            const partial =
+                voiceChannels.find((ch) => normalizeNameForMatch(ch.name).includes(cleaned)) ||
+                voiceChannels.find((ch) => cleaned.includes(normalizeNameForMatch(ch.name)));
+            if (partial) return partial;
+        }
+    }
+
+    // Jika tidak menyebut nama channel, ikut ke voice channel pengirim pesan
+    if (requesterUserId) {
+        const requesterChannel = guild.voiceStates.cache.get(requesterUserId)?.channel;
+        if (requesterChannel) return requesterChannel;
+    }
+
+    return null;
+}
+
+function buildVoiceServerContext(guild) {
+    if (!guild) return "";
+    const voiceChannels = [...guild.channels.cache.values()]
+        .filter((ch) => typeof ch.isVoiceBased === "function" && ch.isVoiceBased())
+        .slice(0, 20)
+        .map((ch) => `${ch.name} (${ch.members.filter((m) => !m.user.bot).size} orang)`)
+        .join(", ");
+    return voiceChannels ? `\nDaftar voice channel di server: ${voiceChannels}` : "";
+}
+
+async function executeVoiceActions(sourceChannel, actions, requesterUserId) {
+    if (!Array.isArray(actions) || actions.length === 0 || !sourceChannel?.guild) return [];
+    const guild = sourceChannel.guild;
+    const notices = [];
+
+    for (const action of actions) {
+        if (!action || typeof action !== "object") continue;
+        const tipe = String(action.tipe || "").toLowerCase().trim();
+
+        if (tipe === "join_voice") {
+            const targetVoice = resolveGuildVoiceChannel(guild, action.channel, requesterUserId);
+            if (!targetVoice) {
+                notices.push("eh voice channelnya gak ketemu nih, sebutin nama voice channelnya atau masuk voice dulu ya");
+                continue;
+            }
+            if (!targetVoice.joinable) {
+                notices.push(`gak punya izin masuk ke voice #${targetVoice.name} nih (cek permission Connect ya)`);
+                continue;
+            }
+            try {
+                clearVoiceAloneTimer(guild.id);
+                const connection = joinVoiceChannel({
+                    channelId: targetVoice.id,
+                    guildId: guild.id,
+                    adapterCreator: guild.voiceAdapterCreator,
+                    selfDeaf: false,
+                    selfMute: true,
+                });
+                connection.on(VoiceConnectionStatus.Disconnected, () => {
+                    clearVoiceAloneTimer(guild.id);
+                    try {
+                        connection.destroy();
+                    } catch {}
+                });
+                console.log(`🔊 Gabung voice channel #${targetVoice.name}`);
+                setTimeout(() => checkVoiceAloneState(guild), 1500);
+            } catch (err) {
+                console.warn(`⚠️ Gagal gabung voice #${targetVoice.name}:`, err.message);
+                notices.push(`gagal masuk voice #${targetVoice.name} nih`);
+            }
+        } else if (tipe === "leave_voice") {
+            const conn = getVoiceConnection(guild.id);
+            clearVoiceAloneTimer(guild.id);
+            if (conn) {
+                conn.destroy();
+                console.log("👋 Keluar dari voice channel atas permintaan chat");
+            }
+        }
+    }
+
+    return notices;
 }
 
 function loadMemberProfiles() {
@@ -814,7 +1168,7 @@ function clearAllPendingBuffers() {
 function cleanAiReply(raw) {
     return raw
         .trim()
-        .replace(/^(gambol|gimbil|pambol|kamu)\s*:\s*/i, "")
+        .replace(/^(gambot|mbot|mbol|gambol|gimbil|pambol|pakmbol|kamu)\s*:\s*/i, "")
         .replace(/\*\*(.*?)\*\*/g, "$1")
         .replace(/__(.*?)__/g, "$1");
 }
@@ -878,12 +1232,20 @@ async function saveChannelHistory(channelId, history) {
     );
 }
 
-// Daftar Channel ID yang diizinkan (pisahkan dengan koma di .env)
+// Daftar Channel ID yang diizinkan (pisahkan koma di .env, atau isi * / kosongkan untuk semua channel server)
+const rawAllowedChannels = (process.env.ALLOWED_CHANNEL_IDS || "").trim();
+const allowAllGuildChannels =
+    rawAllowedChannels === "" ||
+    rawAllowedChannels === "*" ||
+    rawAllowedChannels.toUpperCase() === "ALL";
+
 const allowedChannelIds = new Set(
-    (process.env.ALLOWED_CHANNEL_IDS || "")
-        .split(",")
-        .map((id) => id.trim())
-        .filter(Boolean)
+    allowAllGuildChannels
+        ? []
+        : rawAllowedChannels
+              .split(",")
+              .map((id) => id.trim())
+              .filter(Boolean)
 );
 
 const client = new Client({
@@ -891,6 +1253,7 @@ const client = new Client({
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
+        GatewayIntentBits.GuildVoiceStates,
     ],
 });
 
@@ -907,8 +1270,8 @@ const slashCommands = [
 
 client.once("ready", async () => {
     console.log(`✅ Bot login sebagai ${client.user.tag}`);
-    if (allowedChannelIds.size === 0) {
-        console.warn("⚠️ ALLOWED_CHANNEL_IDS kosong! Bot tidak akan merespons channel mana pun.");
+    if (allowAllGuildChannels) {
+        console.log("📡 Aktif di SEMUA channel server");
     } else {
         console.log(`📡 Aktif di ${allowedChannelIds.size} channel: ${[...allowedChannelIds].join(", ")}`);
     }
@@ -932,6 +1295,12 @@ client.on("guildCreate", async (guild) => {
     } catch (err) {
         console.error(`❌ Gagal daftar command di server ${guild.name}:`, err.message);
     }
+});
+
+client.on("voiceStateUpdate", (oldState, newState) => {
+    const guild = newState.guild || oldState.guild;
+    if (!guild) return;
+    checkVoiceAloneState(guild);
 });
 
 client.on("interactionCreate", async (interaction) => {
@@ -1025,20 +1394,25 @@ async function processBufferedMessages(channelId) {
             throw new Error("OPENROUTER_API_KEY tidak ditemukan");
         }
 
+        const voiceActionGuide = `\nKhusus voice channel: jika ada yang menyuruhmu masuk/gabung atau keluar dari voice channel, kamu boleh menyertakan array "aksi" di dalam JSON:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}${buildVoiceServerContext(channel.guild)}`;
+
+        const bossActionGuide = `\nKhusus perintah dari Bos: kamu boleh menyertakan array "aksi" di dalam JSON jika Bos menyuruh salah satu dari hal berikut:\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
+
         let situationNote;
         if (isBossCommand) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: BOS kamu ([BOS / Gambol Asli]) baru saja memanggilmu ("mbol"/"gambol"/dll) atau memberimu perintah langsung! Sahut dengan akrab & 100% nurut apa pun yang Bos suruh. Jika Bos menyuruhmu diam / jangan ikut campur, set "perintah_diam": true. Keluarkan JSON valid.`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: BOS kamu ([BOS / Gambol Asli]) baru saja memanggilmu ("mbol"/"gambol"/dll) atau memberimu perintah langsung! Sahut dengan akrab & 100% nurut apa pun yang Bos suruh. Jika Bos menyuruhmu diam / jangan ikut campur, set "perintah_diam": true.${bossActionGuide}\nKeluarkan JSON valid.`;
         } else if (isBossConvo) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang terlibat obrolan langsung dengan BOS kamu ([BOS / Gambol Asli]). Kalau pesan Bos masih nyambung ngobrol sama kamu, langsung nyahut dengan akrab & nurut (dan jika Bos menyuruhmu diam, set "perintah_diam": true). Kalau ternyata Bos sudah beralih ngobrol ke orang lain di channel atau obrolan kalian selesai, keluarkan {"balas": false, "perintah_diam": false}.`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang terlibat obrolan langsung dengan BOS kamu ([BOS / Gambol Asli]). Kalau pesan Bos masih nyambung ngobrol sama kamu, langsung nyahut dengan akrab & nurut (dan jika Bos menyuruhmu diam, set "perintah_diam": true).${bossActionGuide}\nKalau ternyata Bos sudah beralih ngobrol ke orang lain di channel atau obrolan kalian selesai, keluarkan {"balas": false, "perintah_diam": false}.`;
         } else if (isDirect) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja dipanggil/di-mention/di-reply langsung. Perhatikan baik-baik siapa yang memanggilmu dan konteks obrolan sebelumnya, lalu balas dengan natural (keluarkan JSON valid).`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja dipanggil/di-mention/di-reply langsung. Perhatikan baik-baik siapa yang memanggilmu dan konteks obrolan sebelumnya, lalu balas dengan natural (keluarkan JSON valid).${voiceActionGuide}`;
         } else if (isActiveConvo) {
-            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja ikut ngobrol di channel ini. Kamu TIDAK harus membalas setiap chat—hanya balas jika pesan terakhir memang layak dibalas dan masih nyambung ke kamu. Kalau cuma tanggapan singkat/penutup ('oke', 'sip', 'wkwk', 'oh gitu', 'haha') atau obrolan sudah selesai / orang lain ngobrol sendiri, WAJIB diam dengan {"balas": false, "perintah_diam": false}.`;
+            situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu baru saja ikut ngobrol di channel ini. Kamu TIDAK harus membalas setiap chat—hanya balas jika pesan terakhir memang layak dibalas dan masih nyambung ke kamu. Kalau cuma tanggapan singkat/penutup ('oke', 'sip', 'wkwk', 'oh gitu', 'haha') atau obrolan sudah selesai / orang lain ngobrol sendiri, WAJIB diam dengan {"balas": false, "perintah_diam": false}.${voiceActionGuide}`;
         } else {
             situationNote = `Channel saat ini: #${channelLabel}. Situasi: Kamu sedang mantau chat di channel (tidak dipanggil langsung). Jadilah SANGAT selektif! Mayoritas chat (80%+) cukup kamu biarkan dengan {"balas": false, "perintah_diam": false}. Hanya balas kalau pesannya beneran layak ditanggapi: pertanyaan terbuka ke channel, topik yang seru banget buat kamu komentari, atau celah becanda yang pas (pilih kecepatan "sedang" atau "lama").`;
         }
 
         const { messages: llmMessages, refMap } = buildMessagesWithRefs(trimmedHistory);
+        const bossRulesSection = buildBossRulesPromptSection();
         const bossStyleSection = buildBossStylePromptSection();
         const memberProfilesSection = buildMemberProfilesPromptSection(trimmedHistory);
 
@@ -1061,12 +1435,12 @@ async function processBufferedMessages(channelId) {
                 messages: [
                     {
                         role: "system",
-                        content: `${SYSTEM_PROMPT}${bossStyleSection}${memberProfilesSection}\n\n${situationNote}`,
+                        content: `${SYSTEM_PROMPT}${bossRulesSection}${bossStyleSection}${memberProfilesSection}\n\n${situationNote}`,
                     },
                     ...llmMessages,
                 ],
                 temperature: 0.85,
-                max_tokens: 260,
+                max_tokens: 380,
             },
             {
                 headers: {
@@ -1084,6 +1458,23 @@ async function processBufferedMessages(channelId) {
         }
 
         const decision = parseAiDecision(aiReplyRaw);
+
+        // Jalankan aksi voice (boleh diminta anggota biasa saat ngobrol/manggil bot maupun Bos)
+        if ((isDirect || isActiveConvo || isBossEngaged) && Array.isArray(decision.aksi) && decision.aksi.length > 0) {
+            const latestUserId = items[items.length - 1]?.userId || null;
+            const voiceNotices = await executeVoiceActions(channel, decision.aksi, latestUserId);
+            for (const notice of voiceNotices) {
+                await channel.send(notice).catch(() => {});
+            }
+        }
+
+        // Jalankan aksi khusus hanya jika datang dari Gambol Asli (Bos)
+        if (isBossEngaged && Array.isArray(decision.aksi) && decision.aksi.length > 0) {
+            const actionNotices = await executeBossActions(channel, decision.aksi);
+            for (const notice of actionNotices) {
+                await channel.send(notice).catch(() => {});
+            }
+        }
 
         // Kelola status obrolan / perintah diam dari Bos
         if (isBossEngaged && decision.perintahDiam) {
