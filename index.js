@@ -54,7 +54,8 @@ const BOSS_ACTIVE_WINDOW_MS = 5 * 60 * 1000;   // 5 menit bot mundur kalau Gambo
 const BOSS_CONVO_WINDOW_MS = 2 * 60 * 1000;    // 2 menit dianggap masih ngobrol aktif bareng Gambol Asli
 const BOSS_SILENCE_DURATION_MS = 30 * 60 * 1000; // 30 menit diam kalau disuruh Gambol Asli (atau sampai dipanggil lagi)
 const BOT_NAME_REGEX = /\b(gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol)\b/i;
-const PLAY_INTENT_REGEX = /\b(play|putar|puter|puterin|putarin|muterin|setel|setelin|nyanyiin|lagu|skip|stop lagu)\b/i;
+const PLAY_INTENT_REGEX = /\b(play|putar|puter|puterin|putarin|muterin|setel|setelin|nyanyiin|lagu|musik|music|skip|next|lewati|ganti|tuker|tukar|stop|matiin|berhenti|antrean|queue|spotify)\b/i;
+const SPOTIFY_URL_REGEX = /https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist)\/[a-zA-Z0-9]+[^\s]*/i;
 const BOSS_CALL_BOT_REGEX = /\b(bot|gambot|mbot|mbol|mbil|gambol|gimbil|pambol|pakmbol|kloningan|kembaran)\b/i;
 const BOSS_NAME_REGEX = /(gimbil|gambol|pambol)/i;
 const OPENROUTER_MODEL =
@@ -814,22 +815,25 @@ function stopGuildMusic(guildId) {
     } catch { }
 }
 
-function getYtDlpBaseArgs(options = {}) {
-    const args = ["--js-runtimes", "node", "--remote-components", "ejs:github"];
-    if (options.androidVr) {
-        args.push("--extractor-args", "youtube:player_client=android_vr");
-    } else if (fs.existsSync(COOKIES_FILE)) {
+const AUDIO_FORMAT_SELECTOR = "251/250/249/bestaudio[acodec=opus]/bestaudio/best";
+
+function getYtDlpBaseArgs() {
+    const denoBin = fs.existsSync("/root/.deno/bin/deno")
+        ? "deno:/root/.deno/bin/deno"
+        : "deno";
+    const args = ["-4", "--js-runtimes", denoBin, "--remote-components", "ejs:github"];
+    if (fs.existsSync(COOKIES_FILE)) {
         args.push("--cookies", COOKIES_FILE);
     }
     return args;
 }
 
-function runYtDlpSearch(target, fallbackLabel, options = {}) {
+function runYtDlpSearch(target, fallbackLabel) {
     return new Promise((resolve, reject) => {
         const proc = spawn("yt-dlp", [
-            ...getYtDlpBaseArgs(options),
+            ...getYtDlpBaseArgs(),
             "-f",
-            "bestaudio/best",
+            AUDIO_FORMAT_SELECTOR,
             "--no-playlist",
             "--dump-single-json",
             "--no-warnings",
@@ -859,10 +863,11 @@ function runYtDlpSearch(target, fallbackLabel, options = {}) {
                 if (!entry || (!entry.webpage_url && !entry.url)) {
                     return reject(new Error("Lagu tidak ditemukan"));
                 }
+                const acodec = String(entry.acodec || "").toLowerCase();
                 resolve({
                     title: entry.title || fallbackLabel,
                     url: entry.webpage_url || entry.url,
-                    androidVr: Boolean(options.androidVr),
+                    isOpus: acodec.includes("opus"),
                 });
             } catch (err) {
                 reject(new Error(`Gagal membaca info lagu (${err.message})`));
@@ -871,42 +876,61 @@ function runYtDlpSearch(target, fallbackLabel, options = {}) {
     });
 }
 
-async function searchYoutubeTrack(query) {
-    const trimmed = String(query || "").trim();
-    if (!trimmed) throw new Error("Judul atau link lagu kosong");
-
-    const isUrl = /^https?:\/\//i.test(trimmed);
-    if (isUrl) {
-        try {
-            return await runYtDlpSearch(trimmed, trimmed);
-        } catch (urlErr) {
-            return await runYtDlpSearch(trimmed, trimmed, { androidVr: true }).catch(() => {
-                throw urlErr;
-            });
-        }
-    }
-
-    // Kalau YouTube baru-baru ini gagal, langsung ke SoundCloud biar cepat
-    if (Date.now() < youtubeBlockedUntil) {
-        return runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
-    }
-
+async function resolveSpotifyQuery(spotifyUrl) {
     try {
-        return await runYtDlpSearch(`ytsearch1:${trimmed}`, trimmed);
-    } catch (ytErr) {
-        console.warn(`⚠️ YouTube gagal (${ytErr.message.slice(0, 160)}), pakai SoundCloud & skip YouTube 30 menit`);
-        youtubeBlockedUntil = Date.now() + YOUTUBE_BLOCK_COOLDOWN_MS;
-        try {
-            return await runYtDlpSearch(`scsearch1:${trimmed}`, trimmed);
-        } catch (scErr) {
-            console.warn(`⚠️ SoundCloud fallback juga gagal (${scErr.message})`);
-            throw ytErr;
+        const cleanUrl = spotifyUrl.split("?")[0];
+        const pageRes = await axios
+            .get(cleanUrl, {
+                timeout: 5000,
+                headers: { "User-Agent": "Mozilla/5.0" },
+            })
+            .catch(() => null);
+
+        if (pageRes?.data && typeof pageRes.data === "string") {
+            const html = pageRes.data;
+            const ogTitle = html.match(/property=["']og:title["']\s+content=["']([^"']+)["']/i)?.[1];
+            const ogDesc = html.match(/property=["']og:description["']\s+content=["']([^"']+)["']/i)?.[1];
+            if (ogTitle) {
+                // og:description format biasanya: "Artist · Song · Year"
+                const artist = ogDesc ? ogDesc.split("·")[0]?.trim() : "";
+                if (artist && !ogTitle.toLowerCase().includes(artist.toLowerCase())) {
+                    return `${artist} - ${ogTitle}`;
+                }
+                return ogTitle;
+            }
         }
+
+        const oembedRes = await axios.get(
+            `https://open.spotify.com/oembed?url=${encodeURIComponent(cleanUrl)}`,
+            { timeout: 5000 }
+        );
+        if (oembedRes?.data?.title) {
+            return String(oembedRes.data.title).trim();
+        }
+    } catch (err) {
+        console.warn("⚠️ Gagal baca metadata Spotify:", err.message);
     }
+    return null;
 }
 
-const YOUTUBE_BLOCK_COOLDOWN_MS = 30 * 60 * 1000;
-let youtubeBlockedUntil = 0;
+async function searchYoutubeTrack(query) {
+    let trimmed = String(query || "").trim();
+    if (!trimmed) throw new Error("Judul atau link lagu kosong");
+
+    const spotifyMatch = trimmed.match(SPOTIFY_URL_REGEX);
+    if (spotifyMatch) {
+        const resolvedTitle = await resolveSpotifyQuery(spotifyMatch[0]);
+        if (!resolvedTitle) {
+            throw new Error("Gagal membaca judul lagu dari link Spotify");
+        }
+        console.log(`🟢 Spotify resolved -> "${resolvedTitle}"`);
+        trimmed = resolvedTitle;
+    }
+
+    const isUrl = /^https?:\/\//i.test(trimmed);
+    const target = isUrl ? trimmed : `ytsearch1:${trimmed}`;
+    return runYtDlpSearch(target, trimmed);
+}
 
 function playNextInQueue(guild) {
     const state = musicStates.get(guild.id);
@@ -929,9 +953,9 @@ function playNextInQueue(guild) {
     cleanupMusicProcesses(state);
 
     const ytdlpProc = spawn("yt-dlp", [
-        ...getYtDlpBaseArgs({ androidVr: track.androidVr }),
+        ...getYtDlpBaseArgs(),
         "-f",
-        "bestaudio/best",
+        AUDIO_FORMAT_SELECTOR,
         "--no-playlist",
         "--no-warnings",
         "-o",
@@ -939,7 +963,7 @@ function playNextInQueue(guild) {
         track.url,
     ]);
 
-    const ffmpegProc = spawn("ffmpeg", [
+    const ffmpegArgs = [
         "-loglevel",
         "error",
         "-i",
@@ -947,16 +971,15 @@ function playNextInQueue(guild) {
         "-vn",
         "-f",
         "ogg",
-        "-c:a",
-        "libopus",
-        "-b:a",
-        "96k",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "pipe:1",
-    ]);
+    ];
+    if (track.isOpus) {
+        ffmpegArgs.push("-c:a", "copy");
+    } else {
+        ffmpegArgs.push("-c:a", "libopus", "-b:a", "96k", "-ar", "48000", "-ac", "2");
+    }
+    ffmpegArgs.push("pipe:1");
+
+    const ffmpegProc = spawn("ffmpeg", ffmpegArgs);
 
     state.ytdlpProc = ytdlpProc;
     state.ffmpegProc = ffmpegProc;
@@ -1107,10 +1130,13 @@ function buildVoiceServerContext(guild) {
     return voiceChannels ? `\nDaftar voice channel di server: ${voiceChannels}` : "";
 }
 
-async function executeVoiceActions(sourceChannel, actions, requesterUserId) {
+async function executeVoiceActions(sourceChannel, actions, requesterUserId, contextText = "") {
     if (!Array.isArray(actions) || actions.length === 0 || !sourceChannel?.guild) return [];
     const guild = sourceChannel.guild;
     const notices = [];
+    const wantsReplaceFromText =
+        /\b(ganti|tuker|tukar)\b/i.test(contextText) &&
+        !/\b(antre|antri|antrean|selanjutnya|berikutnya)\b/i.test(contextText);
 
     for (const action of actions) {
         if (!action || typeof action !== "object") continue;
@@ -1162,8 +1188,13 @@ async function executeVoiceActions(sourceChannel, actions, requesterUserId) {
                 conn.subscribe(state.player);
 
                 if (state.current || state.player.state.status !== AudioPlayerStatus.Idle) {
-                    state.queue.push(track);
-                    notices.push(`🎶 Masuk antrean (#${state.queue.length}): **${track.title}**`);
+                    if (action.ganti || wantsReplaceFromText) {
+                        state.queue.unshift(track);
+                        state.player.stop(true);
+                    } else {
+                        state.queue.push(track);
+                        notices.push(`🎶 Masuk antrean (#${state.queue.length}): **${track.title}**`);
+                    }
                 } else {
                     state.queue.push(track);
                     playNextInQueue(guild);
@@ -1694,12 +1725,12 @@ async function processBufferedMessages(channelId) {
 
         const latestItemText = String(items[items.length - 1]?.content || "");
         const playIntentNote = PLAY_INTENT_REGEX.test(latestItemText)
-            ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/skip/stop). Kalau memang begitu, WAJIB sertakan aksi yang sesuai (play_music dengan "query" judul+penyanyi yang jelas — kalau merujuk lagu "tadi", ambil judulnya dari obrolan sebelumnya) di JSON SEKARANG. Jangan cuma bilang "siap" tanpa aksi.`
+            ? `\n\n⚠️ PESAN TERAKHIR KEMUNGKINAN PERMINTAAN MUSIK (play/ganti/skip/stop). Kalau memang begitu, WAJIB sertakan aksi di JSON SEKARANG:\n- Skip/lewati: {"tipe": "skip_music"}\n- Stop/matiin lagu: {"tipe": "stop_music"}\n- Ganti lagu yang sedang main: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik", "ganti": true}\n- Putar/tambah lagu: {"tipe": "play_music", "query": "Artis - Judul Lagu Spesifik"}\nPENTING: "query" WAJIB berupa Nama Artis - Judul Lagu yang nyata & spesifik (contoh "Fourtwnty - Zona Nyaman", "Samsons - Kenangan Terindah"), JANGAN tulis deskripsi umum seperti "lagu sedih" atau "lagu folk indie". Jika ada link Spotify, masukkan linknya apa adanya.`
             : "";
 
-        const voiceActionGuide = `\nKhusus voice & musik: jika ada yang menyuruhmu atau menyebut judul lagu untuk diputar, atau menyuruh masuk/keluar voice atau skip/stop lagu, WAJIB langsung sertakan aksi di JSON sekarang juga (jangan cuma bilang siap tanpa aksi):\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar lagu (YouTube judul/link): {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}`;
+        const voiceActionGuide = `\nKhusus voice & musik: jika ada yang menyuruhmu atau menyebut lagu untuk diputar/diganti/diskip/distop atau masuk/keluar voice, WAJIB langsung sertakan aksi di JSON sekarang juga:\n- Gabung voice channel: {"tipe": "join_voice", "channel": "nama voice channel (kosongkan jika ikut ke voice mereka)"}\n- Keluar dari voice channel: {"tipe": "leave_voice"}\n- Putar/ganti lagu (judul spesifik/link YouTube/link Spotify): {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"}\n- Skip lagu: {"tipe": "skip_music"}\n- Stop lagu: {"tipe": "stop_music"}${buildVoiceServerContext(channel.guild)}`;
 
-        const bossActionGuide = `\nKhusus perintah dari Bos: jika Bos menyuruh salah satu aksi di bawah (termasuk memutar lagu), WAJIB langsung sertakan di array "aksi" JSON sekarang juga (jangan cuma bilang siap tanpa mengeksekusi aksi):\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, skip, atau stop lagu: {"tipe": "play_music", "query": "judul atau link lagu", "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
+        const bossActionGuide = `\nKhusus perintah dari Bos: jika Bos menyuruh salah satu aksi di bawah (termasuk memutar/ganti/skip/stop lagu), WAJIB langsung sertakan di array "aksi" JSON sekarang juga:\n1) Menyimpan aturan/instruksi tetap (misal "kalau ada yang tanya X, jawab Y"): {"tipe": "tambah_aturan", "aturan": "instruksi lengkapnya"}\n2) Menghapus aturan tetap: {"tipe": "hapus_aturan", "kata_kunci": "kata kunci atau semua"}\n3) Mengirim chat ke channel lain: {"tipe": "kirim_chat", "channel": "nama atau id channel", "pesan": "isi chat yang dikirim"}\n4) Mengeluarkan/disconnect seseorang dari voice channel: {"tipe": "disconnect_voice", "target": "nama/username/mention orangnya"}\n5) Masuk/gabung atau keluar voice channel: {"tipe": "join_voice", "channel": "nama voice (opsional)"} / {"tipe": "leave_voice"}\n6) Putar, ganti, skip, atau stop lagu: {"tipe": "play_music", "query": "Artis - Judul Lagu atau link", "ganti": true/false, "channel": "nama voice (opsional)"} / {"tipe": "skip_music"} / {"tipe": "stop_music"}\nJika tidak ada aksi yang disuruh, tidak usah sertakan "aksi" atau isi [].${buildBossServerContext(channel.guild)}${buildVoiceServerContext(channel.guild)}`;
 
         let situationNote;
         if (isBossCommand) {
@@ -1767,7 +1798,7 @@ async function processBufferedMessages(channelId) {
         // Jalankan aksi voice (boleh diminta anggota biasa saat ngobrol/manggil bot maupun Bos)
         if ((isDirect || isActiveConvo || isBossEngaged) && hasAction) {
             const latestUserId = items[items.length - 1]?.userId || null;
-            executeVoiceActions(channel, decision.aksi, latestUserId)
+            executeVoiceActions(channel, decision.aksi, latestUserId, latestItemText)
                 .then(async (voiceNotices) => {
                     for (const notice of voiceNotices) {
                         await channel.send(notice).catch(() => { });
@@ -1817,11 +1848,13 @@ async function processBufferedMessages(channelId) {
         const timing = getTimingProfile(kecepatan, isDirect || isBossEngaged);
 
         // Jeda baca/mikir sesuai keputusan kecepatan AI (cepat / sedang / lama), namun langsung eksekusi jika ada aksi perintah
-        const thinkDelay = hasAction ? 200 : randomInt(timing.thinkMin, timing.thinkMax);
+        const thinkDelay = hasAction ? 0 : randomInt(timing.thinkMin, timing.thinkMax);
         console.log(
             `🧠 [#${channelLabel}] Keputusan: balas (${kecepatan}, ${bubbles.length} bubble${targetReplyMsgId ? `, reply ${replyRef}` : ""}), tunggu ~${Math.round(thinkDelay / 1000)}d`
         );
-        await sleep(thinkDelay);
+        if (thinkDelay > 0) {
+            await sleep(thinkDelay);
+        }
         if (isMuted) return;
 
         // Cek ulang sebelum kirim: kalau Gambol Asli tiba-tiba mulai chat dgn orang lain saat bot lagi mikir, batalkan!
@@ -1845,14 +1878,18 @@ async function processBufferedMessages(channelId) {
                 bubble = bubble.substring(0, 1990) + "...";
             }
 
-            await channel.sendTyping().catch(() => { });
-            const typingDelay = Math.min(
-                Math.max(
-                    bubble.length * randomInt(timing.msPerCharMin, timing.msPerCharMax),
-                    timing.typeMin
-                ),
-                timing.typeMax
-            );
+            const typingDelay = hasAction
+                ? 150
+                : Math.min(
+                      Math.max(
+                          bubble.length * randomInt(timing.msPerCharMin, timing.msPerCharMax),
+                          timing.typeMin
+                      ),
+                      timing.typeMax
+                  );
+            if (!hasAction) {
+                await channel.sendTyping().catch(() => { });
+            }
             await sleep(typingDelay);
 
             if (isMuted) return;
@@ -1878,7 +1915,7 @@ async function processBufferedMessages(channelId) {
             }
 
             if (i < bubbles.length - 1) {
-                await sleep(randomInt(timing.betweenMin, timing.betweenMax));
+                await sleep(hasAction ? 150 : randomInt(timing.betweenMin, timing.betweenMax));
             }
         }
 
@@ -1943,10 +1980,57 @@ client.on("messageCreate", async (message) => {
     let repliedToBot = false;
     let repliedToOtherHuman = false;
 
+    const hasVoiceConn = Boolean(getVoiceConnection(message.guildId));
+    const hasPlayIntent = PLAY_INTENT_REGEX.test(userInput);
+    const activeMusic = musicStates.get(message.guildId);
+
+    // Fast-path instan untuk skip / stop lagu saat sedang memutar tanpa tunggu AI
+    if (
+        !isMuted &&
+        hasVoiceConn &&
+        activeMusic?.current &&
+        userInput.length <= 45 &&
+        !/\b(jangan|gak usah|ga usah|gausah|bukan)\b/i.test(userInput) &&
+        isAllowedChannel(message.channel)
+    ) {
+        const isFastSkip = /\b(skip|next|lewati)\b/i.test(userInput) && !/\bplay|ganti\b/i.test(userInput);
+        const isFastStop =
+            /\b(stop|matiin|matikan|berhenti)\b/i.test(userInput) &&
+            (/\b(lagu|lagunya|musik|musiknya)\b/i.test(userInput) ||
+                BOT_NAME_REGEX.test(userInput) ||
+                /^(stop|matiin|berhenti)$/i.test(userInput.trim()));
+
+        if (isFastSkip || isFastStop) {
+            const replyText = isFastSkip
+                ? `⏭️ skip **${activeMusic.current.title}**`
+                : "⏹️ oke lagunya kumatiin ya";
+            if (isFastSkip) {
+                activeMusic.player.stop(true);
+            } else {
+                stopGuildMusic(message.guildId);
+            }
+            console.log(`⚡ [#${message.channel?.name || message.channelId}] Fast-path ${isFastSkip ? "SKIP" : "STOP"} oleh ${message.author.tag}`);
+            await message.channel.send(replyText).catch(() => { });
+            try {
+                const chHistory = await loadChannelHistory(message.channelId);
+                const tStr = formatWibTime(message.createdTimestamp);
+                chHistory.push({
+                    role: "user",
+                    content: `[${tStr}] ${isBoss ? "[BOS / Gambol Asli] " : ""}${authorName}: ${userInput}`,
+                    msgId: message.id,
+                    userId: message.author.id,
+                });
+                chHistory.push({ role: "assistant", content: replyText });
+                await saveChannelHistory(message.channelId, chHistory);
+            } catch { }
+            return;
+        }
+    }
+
     let isDirect =
         message.mentions.has(client.user) ||
         (isBoss ? BOSS_CALL_BOT_REGEX.test(userInput) : BOT_NAME_REGEX.test(userInput)) ||
-        (PLAY_INTENT_REGEX.test(userInput) && Boolean(getVoiceConnection(message.guildId)));
+        (hasPlayIntent && hasVoiceConn);
 
     const timeStr = formatWibTime(message.createdTimestamp);
     const bossTag = isBoss ? "[BOS / Gambol Asli] " : "";
@@ -1984,7 +2068,8 @@ client.on("messageCreate", async (message) => {
         isBoss &&
         (message.mentions.has(client.user) ||
             repliedToBot ||
-            BOSS_CALL_BOT_REGEX.test(userInput));
+            BOSS_CALL_BOT_REGEX.test(userInput) ||
+            (hasPlayIntent && hasVoiceConn));
 
     // Jika Bos sedang dalam obrolan aktif bareng bot (dan tidak sedang reply orang lain / tidak sedang mode diam Bos)
     const isBossConvo =
@@ -2051,8 +2136,10 @@ client.on("messageCreate", async (message) => {
         existing.isDirect = existing.isDirect || isDirect;
         existing.isBossCommand = existing.isBossCommand || isBossCommand;
         existing.isBossConvo = existing.isBossConvo || isBossConvo;
-        const delay =
-            existing.isBossCommand || existing.isBossConvo
+        existing.hasPlayIntent = existing.hasPlayIntent || hasPlayIntent;
+        const delay = existing.hasPlayIntent
+            ? 250
+            : existing.isBossCommand || existing.isBossConvo
                 ? 1500
                 : existing.isDirect
                     ? DIRECT_DEBOUNCE_MS
@@ -2062,8 +2149,9 @@ client.on("messageCreate", async (message) => {
             delay
         );
     } else {
-        const delay =
-            isBossCommand || isBossConvo
+        const delay = hasPlayIntent
+            ? 250
+            : isBossCommand || isBossConvo
                 ? 1500
                 : isDirect
                     ? DIRECT_DEBOUNCE_MS
@@ -2078,6 +2166,7 @@ client.on("messageCreate", async (message) => {
             isDirect,
             isBossCommand,
             isBossConvo,
+            hasPlayIntent,
             firstMessageId: message.id,
             timer,
         });
